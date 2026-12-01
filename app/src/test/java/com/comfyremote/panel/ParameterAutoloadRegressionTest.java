@@ -68,7 +68,7 @@ public class ParameterAutoloadRegressionTest {
         try(MockWebServer s=server(old)){s.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest r){
             if(r.getPath().contains("SlowA")){oldStarted.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(Exception ignored){}return json(old);}return json(next);
         }});WorkflowProfile a=profile("慢A","SlowA","a"),b=profile("快B","FastB","b");install(a,b);
-            ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity activity=c.get();open(activity);assertTrue(oldStarted.await(3,TimeUnit.SECONDS));
+            ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity activity=c.get();open(activity);await(()->oldStarted.getCount()==0);
                 button((View)field(activity,"workflowStrip"),b.name).performClick();await(()->hasCombo(activity,"b"));release.countDown();Thread.sleep(100);Shadows.shadowOf(Looper.getMainLooper()).idle();
                 assertTrue(hasCombo(activity,"b"));assertFalse(hasCombo(activity,"a"));
             }finally{release.countDown();c.pause().stop().destroy();}}
@@ -83,7 +83,7 @@ public class ParameterAutoloadRegressionTest {
     @Test public void automaticCompletionPreservesTypedSeedAndExpandedNode()throws Exception{
         CountDownLatch started=new CountDownLatch(1),release=new CountDownLatch(1);JSONObject schema=info("EditA","a");
         try(MockWebServer s=server(schema)){s.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest r){started.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(Exception ignored){}return json(schema);}});
-            install(profile("编辑中补全","EditA","a"));ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity a=c.get();open(a);assertTrue(started.await(3,TimeUnit.SECONDS));
+            install(profile("编辑中补全","EditA","a"));ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity a=c.get();open(a);await(()->started.getCount()==0);
                 ((Set<String>)field(a,"expandedParameterNodes")).add("1");java.lang.reflect.Method rebuild=MainActivity.class.getDeclaredMethod("rebuildParameterControls");rebuild.setAccessible(true);rebuild.invoke(a);
                 for(Object b:(List<?>)field(a,"fieldBindings")){WorkflowUtils.FieldChoice f=(WorkflowUtils.FieldChoice)field(b,"choice");if(f.inputName.equals("seed"))((EditText)field(b,"editView")).setText("-1");}
                 release.countDown();await(()->hasCombo(a,"a"));
@@ -96,7 +96,7 @@ public class ParameterAutoloadRegressionTest {
         try(MockWebServer first=server(info("SameClass","old"));MockWebServer second=new MockWebServer()){
             first.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest r){started.countDown();try{release.await(5,TimeUnit.SECONDS);}catch(Exception ignored){}try{return json(info("SameClass","old"));}catch(Exception e){throw new RuntimeException(e);}}});
             second.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest r){try{return json(info("SameClass","new"));}catch(Exception e){throw new RuntimeException(e);}}});second.start();
-            install(profile("换地址","SameClass","old"));ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity a=c.get();open(a);assertTrue(started.await(3,TimeUnit.SECONDS));
+            install(profile("换地址","SameClass","old"));ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity a=c.get();open(a);await(()->started.getCount()==0);
                 ((EditText)field(a,"addressEdit")).setText(second.url("/").toString());Shadows.shadowOf(Looper.getMainLooper()).idleFor(750,TimeUnit.MILLISECONDS);await(()->hasCombo(a,"new"));
                 release.countDown();Thread.sleep(100);Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue(hasCombo(a,"new"));assertFalse(hasCombo(a,"old"));
             }finally{release.countDown();c.pause().stop().destroy();}}
