@@ -347,7 +347,7 @@ public class ComfyApiClient {
     }
 
     public JSONObject getNodeInfo(String nodeType) throws Exception {
-        String name = java.net.URLEncoder.encode(nodeType, "UTF-8");
+        String name = java.net.URLEncoder.encode(nodeType, "UTF-8").replace("+", "%20");
         HttpResult r = getAny(new String[]{"/object_info/" + name, "/api/object_info/" + name}, 8000, 15000);
         return new JSONObject(r.text());
     }

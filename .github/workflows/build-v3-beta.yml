@@ -1,4 +1,4 @@
-name: 3.0beta1 optimization and multi-round validation
+name: 3.0beta2 optimization and multi-round validation
 
 on:
   push:
@@ -40,12 +40,19 @@ jobs:
           git diff --exit-code -- "$file"
           test "$baseline_passed" -eq 0
           python3 -c 'import xml.etree.ElementTree as E; r=E.parse("regression-evidence/baseline-switch.xml").getroot(); required=["shortcutSelectsOldCollectionOfflineWithoutRecompilingOrChangingSavedData","slowBackgroundNetworkWorkCannotBlockShortcutSelection","rapidShortcutTapsKeepTheLastSelection"]; assert all(r.find("testcase[@name="+repr(name)+"]/failure") is not None for name in required); assert int(r.get("errors","0"))==0'
+          git show c1daeb6d615b5f5cbb7caec991945398222797d7:"$file" > "$file"
+          gradle testDebugUnitTest --tests com.comfyremote.panel.ParameterAutoloadRegressionTest.firstExpansionLoadsOptionsWithoutPressingConnectOrRedetect --tests com.comfyremote.panel.ParameterAutoloadRegressionTest.switchingWithPanelAlreadyOpenLoadsNewWorkflowOptions > "$RUNNER_TEMP/baseline-parameters.log" 2>&1 && parameters_passed=1 || parameters_passed=0
+          cp app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.ParameterAutoloadRegressionTest.xml regression-evidence/baseline-parameters.xml
+          cp "$RUNNER_TEMP/MainActivity-fixed.java" "$file"
+          git diff --exit-code -- "$file"
+          test "$parameters_passed" -eq 0
+          python3 -c 'import xml.etree.ElementTree as E; r=E.parse("regression-evidence/baseline-parameters.xml").getroot(); required=["firstExpansionLoadsOptionsWithoutPressingConnectOrRedetect","switchingWithPanelAlreadyOpenLoadsNewWorkflowOptions"]; assert all(r.find("testcase[@name="+repr(name)+"]/failure") is not None for name in required); assert int(r.get("errors","0"))==0'
           gradle cleanTestDebugUnitTest
           gradle testDebugUnitTest lintDebug --stacktrace
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ComfyRemote-3.0beta1-jvm-reports
+          name: ComfyRemote-3.0beta2-jvm-reports
           path: |
             app/build/reports/
             app/build/test-results/
@@ -90,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ComfyRemote-3.0beta1-native-api${{ matrix.api }}
+          name: ComfyRemote-3.0beta2-native-api${{ matrix.api }}
           path: |
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
@@ -115,7 +122,7 @@ jobs:
         run: |
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/comfyui-release.p12"
           test -s "$RUNNER_TEMP/comfyui-release.p12"
-      - name: Build signed 3.0beta1
+      - name: Build signed 3.0beta2
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/comfyui-release.p12
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -124,5 +131,5 @@ jobs:
         run: gradle assembleRelease --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: ComfyRemote-3.0beta1-signed
+          name: ComfyRemote-3.0beta2-signed
           path: app/build/outputs/apk/release/app-release.apk

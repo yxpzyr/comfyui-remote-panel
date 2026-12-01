@@ -97,6 +97,14 @@ public class MainActivity extends Activity {
     private volatile boolean parameterRefreshInFlight = false;
     private JSONObject parameterObjectInfo = null;
     private String parameterMetadataProfileId = "";
+    private String parameterMetadataContext = "";
+    private String parameterMetadataNote = "";
+    private boolean parameterMetadataComplete;
+    private volatile int parameterRequestGeneration;
+    private String parameterRequestContext = "";
+    private final ExecutorService parameterPool = Executors.newFixedThreadPool(2);
+    private final android.os.Handler parameterHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable parameterRetry;
     private final Object objectInfoLock = new Object();
     private JSONObject cachedObjectInfo;
     private String cachedObjectInfoServer = "";
@@ -155,6 +163,7 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         screenVisible = true;
+        if (advancedExpanded) refreshParameterMetadataAsync(false);
         if (currentOutputJob != null && !outputBindings.isEmpty())
             renderFinalOutput(currentOutputJob, new ArrayList<>(currentOutputRefs), outputBindings.get(0));
         GenerationManager.addListener(jobListener);
@@ -175,6 +184,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         screenVisible = false;
+        cancelParameterRefresh();
         outputLoadGeneration++;
         loadingOutputKey = "";
         captureSessionInputs();
@@ -188,6 +198,7 @@ public class MainActivity extends Activity {
         screenVisible = false;
         libraryLoadGeneration++;
         outputLoadGeneration++;
+        cancelParameterRefresh();parameterPool.shutdownNow();
         workflowPool.shutdownNow();pool.shutdown(); batchPool.shutdown();
         super.onDestroy();
     }
@@ -240,7 +251,7 @@ public class MainActivity extends Activity {
         titleRow.addView(appearanceBtn, new LinearLayout.LayoutParams(dp(96), dp(44)));
         root.addView(titleRow);
         appearanceBtn.setOnClickListener(v -> showAppearanceMenu());
-        TextView subtitle = text("3.0beta1 · 本地切换与连接修复", 13, false);
+        TextView subtitle = text("3.0beta2 · 参数自动补全与缓存修复", 13, false);
         subtitle.setTextColor(ThemeManager.secondary(this));
         subtitle.setPadding(0, dp(4), 0, dp(12));
         root.addView(subtitle);
@@ -293,9 +304,8 @@ public class MainActivity extends Activity {
         advancedToggleButton.setOnClickListener(v -> {
             advancedExpanded = !advancedExpanded;
             applyAdvancedVisibility();
-            if (advancedExpanded && activeProfile != null && !activeProfile.id.equals(parameterMetadataProfileId)) {
-                refreshParameterMetadataAsync(false);
-            }
+            if (advancedExpanded) refreshParameterMetadataAsync(false);
+            else cancelParameterRefresh();
         });
 
         connectionCardView = cardWithTopMargin(root);
@@ -308,6 +318,18 @@ public class MainActivity extends Activity {
         addressEdit.setHint("8188 或 127.0.0.1:8188");
         addressEdit.setText(prefs.getString("server", "8188"));
         addressEdit.setTextSize(15);
+        addressEdit.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                cancelParameterRefresh();
+                if (parameterList != null) rebuildParameterControls();
+                if (advancedExpanded && screenVisible) {
+                    parameterRetry = () -> { parameterRetry = null; refreshParameterMetadataAsync(false); };
+                    parameterHandler.postDelayed(parameterRetry, 700);
+                }
+            }
+            public void afterTextChanged(Editable s) {}
+        });
         connRow.addView(addressEdit, new LinearLayout.LayoutParams(0, dp(48), 1f));
         Button connectBtn = button("连接");
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(dp(84), dp(48));
@@ -1229,6 +1251,7 @@ public class MainActivity extends Activity {
         rebuildCollectionNodeInventory();
         rebuildOutputNodeControls();
         refreshSubmitEnabled();
+        if (advancedExpanded && screenVisible) refreshParameterMetadataAsync(false);
     }
 
     private void rebuildInputControls() {
@@ -1865,10 +1888,10 @@ public class MainActivity extends Activity {
             return;
         }
         try {
-            JSONObject schema = activeProfile.id.equals(parameterMetadataProfileId) ? parameterObjectInfo : null;
+            JSONObject schema = parameterContext().equals(parameterMetadataContext) ? parameterObjectInfo : null;
             List<WorkflowUtils.FieldChoice> fields = WorkflowUtils.findEditableFields(activeProfile.promptObject(), schema);
             if (fields.isEmpty()) {
-                parameterList.addView(text("当前没有检测到可编辑参数。可连接 ComfyUI 后点“重新检测参数节点”读取完整节点定义。", 13, false));
+                parameterList.addView(text("当前本地记录中没有可编辑参数；展开高级设置后会自动补读电脑端节点定义，已读取的选项可离线使用。", 13, false));
                 updateSaveParameterButton();
                 return;
             }
@@ -1915,10 +1938,9 @@ public class MainActivity extends Activity {
                 parameterList.addView(nodeBox, nodeLp);
             }
 
-            TextView source = text(schema == null
-                    ? "当前为本地参数识别；数值参数可直接调节。连接电脑后点“重新检测参数节点”可读取 COMBO 选项和 min/max/step。"
-                    : "✓ 已读取当前 ComfyUI /object_info：下拉选项和数值范围已按电脑端节点定义校验。", 11, false);
-            source.setTextColor(schema == null ? ThemeManager.warning(this) : ThemeManager.success(this));
+            TextView source = text(parameterContext().equals(parameterMetadataContext) && !parameterMetadataNote.isEmpty()
+                    ? parameterMetadataNote : "本地参数识别；展开高级设置后自动补全下拉选项和数值范围，已缓存的定义可离线使用。", 11, false);
+            source.setTextColor(schema != null && parameterMetadataComplete ? ThemeManager.success(this) : ThemeManager.warning(this));
             parameterList.addView(source);
             updateSaveParameterButton();
         } catch (Exception e) {
@@ -1980,12 +2002,18 @@ public class MainActivity extends Activity {
             sw.setOnCheckedChangeListener((buttonView, isChecked) -> onParameterWidgetChanged(b));
         } else if (f.kind == WorkflowUtils.FieldChoice.COMBO && !f.options.isEmpty()) {
             Spinner spinner = new Spinner(this);
-            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, f.options);
+            List<String> displayedOptions = new ArrayList<>(f.options);
+            String wanted = String.valueOf(shown == null ? "" : shown);
+            int selected = f.options.indexOf(wanted);
+            if (selected < 0) {
+                b.unavailableComboValue = shown;
+                b.unavailableComboIndex = displayedOptions.size();
+                displayedOptions.add(wanted + "（电脑端当前无此选项，请重新选择）");
+                selected = b.unavailableComboIndex;
+            }
+            ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, displayedOptions);
             adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             spinner.setAdapter(adapter);
-            int selected = 0;
-            String wanted = String.valueOf(shown == null ? "" : shown);
-            for (int i = 0; i < f.options.size(); i++) if (wanted.equals(f.options.get(i))) { selected = i; break; }
             spinner.setSelection(selected, false);
             b.spinnerView = spinner;
             box.addView(spinner, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
@@ -2070,47 +2098,92 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private String parameterContext() {
+        if (activeProfile == null) return "";
+        return ComfyApiClient.normalizeBase(currentServer()) + "\n" + activeProfile.id + "\n"
+                + activeProfile.activeVariantId + "\n" + activeProfile.promptJson;
+    }
+
+    private void cancelParameterRefresh() {
+        parameterRequestGeneration++;
+        parameterRefreshInFlight = false;
+        parameterRequestContext = "";
+        if (parameterRetry != null) parameterHandler.removeCallbacks(parameterRetry);
+        parameterRetry = null;
+        if (refreshParametersButton != null) refreshParametersButton.setEnabled(true);
+    }
+
     private void refreshParameterMetadataAsync(boolean userInitiated) {
         if (activeProfile == null) { if (userInitiated) toast("请先选择工作流"); return; }
-        if(!userInitiated&&!hasConfirmedConnection())return;
-        if (parameterRefreshInFlight) { if (userInitiated) toast("正在检测参数节点…"); return; }
-        final String profileId = activeProfile.id;
-        final String server = currentServer();
+        if (!userInitiated && (!advancedExpanded || !screenVisible)) return;
+        final String context = parameterContext();
+        if (parameterRefreshInFlight && context.equals(parameterRequestContext)) return;
         if (userInitiated) {
             WorkflowUiConverter.clearObjectInfoCache();
             synchronized (objectInfoLock) {
-                cachedObjectInfo = null;
-                cachedObjectInfoServer = "";
-                cachedObjectInfoAt = 0L;
+                cachedObjectInfo = null; cachedObjectInfoServer = ""; cachedObjectInfoAt = 0L;
             }
         }
+        if (parameterRetry != null) parameterHandler.removeCallbacks(parameterRetry);
+        parameterRetry = null;
+        final int request = ++parameterRequestGeneration;
+        final String profileId = activeProfile.id;
+        final String server = currentServer();
+        final Set<String> classes;
+        try { classes = ParameterMetadataCache.classes(activeProfile.promptObject()); }
+        catch (Exception e) { if (userInitiated) showError("读取工作流参数失败", e); return; }
         parameterRefreshInFlight = true;
-        if (refreshParametersButton != null) refreshParametersButton.setEnabled(false);
-        if (userInitiated) statusText.setText("状态：正在读取 ComfyUI 参数节点定义…");
-        pool.submit(() -> {
-            try {
-                JSONObject objectInfo = getObjectInfoCached(server);
-                WorkflowProfile p = WorkflowStore.loadById(this, profileId);
-                if (p == null) return;
-                final int count = WorkflowUtils.findEditableFields(p.promptObject(), objectInfo).size();
+        parameterRequestContext = context;
+        refreshParametersButton.setEnabled(false);
+        java.util.function.BooleanSupplier wanted = () -> !isDestroyed() && screenVisible && request == parameterRequestGeneration;
+        // Disk reads are short and local. They must not wait behind HTTP or recompile graphs.
+        workflowPool.execute(() -> {
+            if (!wanted.getAsBoolean()) return;
+            ParameterMetadataCache.Snapshot cached = ParameterMetadataCache.load(this, server, classes);
+            runOnUiThread(() -> {
+                if (!wanted.getAsBoolean()) return;
+                applyParameterMetadata(request, context, profileId, cached,
+                    cached.fresh() && !userInitiated ? "✓ 已自动补全当前工作流参数选项和数值范围，已缓存供离线使用。" : "正在自动补全参数选项；已有参数可继续编辑。");
+                parameterPool.execute(() -> {
+                if (!wanted.getAsBoolean()) return;
+                String failure = "";
+                ParameterMetadataCache.Snapshot result;
+                try { result = ParameterMetadataCache.refresh(this, server, classes, userInitiated, wanted); }
+                catch (Exception error) {
+                    result = ParameterMetadataCache.load(this, server, classes);
+                    failure = "暂时无法读取电脑端节点定义，保留现有选项；稍后自动重试。";
+                }
+                final ParameterMetadataCache.Snapshot snapshot = result;
+                final String note = !failure.isEmpty() ? failure : snapshot.complete() && snapshot.fresh()
+                        ? "✓ 已自动补全当前工作流参数选项和数值范围，已缓存供离线使用。"
+                        : "已读取 " + snapshot.info.length() + "/" + snapshot.total + " 类节点定义；其余暂用本地识别，稍后自动重试。";
                 runOnUiThread(() -> {
-                    if (activeProfile != null && profileId.equals(activeProfile.id)) {
-                        parameterObjectInfo = objectInfo;
-                        parameterMetadataProfileId = profileId;
-                        rebuildParameterControls();
-                    }
-                    if (userInitiated) {
-                        statusText.setText("状态：参数节点检测完成 · " + count + " 个可调参数");
-                        toast("检测到 " + count + " 个可调参数");
-                    }
+                    if (!wanted.getAsBoolean() || !context.equals(parameterContext())) return;
+                    parameterRefreshInFlight = false;
+                    refreshParametersButton.setEnabled(true);
+                    applyParameterMetadata(request, context, profileId, snapshot, note);
+                    if (userInitiated) toast(snapshot.complete() && snapshot.fresh() ? "参数选项已更新" : "部分定义未能读取，已保留现有选项");
+                    // Recheck while this panel is visible: transient failures recover, and model
+                    // lists added on the PC become visible without another manual detection.
+                    parameterRetry = () -> { parameterRetry = null; if (context.equals(parameterContext())) refreshParameterMetadataAsync(false); };
+                    parameterHandler.postDelayed(parameterRetry, snapshot.fresh() ? ParameterMetadataCache.FRESH_MS : 30_000L);
                 });
-            } catch (Exception e) {
-                if (userInitiated) runOnUiThread(() -> showError("参数节点检测失败", e));
-            } finally {
-                parameterRefreshInFlight = false;
-                runOnUiThread(() -> { if (refreshParametersButton != null) refreshParametersButton.setEnabled(true); });
-            }
+                });
+            });
         });
+    }
+
+    private void applyParameterMetadata(int request, String context, String profileId,
+                                        ParameterMetadataCache.Snapshot snapshot, String note) {
+        if (isDestroyed() || !screenVisible || request != parameterRequestGeneration || !context.equals(parameterContext())) return;
+        boolean changed = !context.equals(parameterMetadataContext) || parameterObjectInfo == null
+                || !parameterObjectInfo.toString().equals(snapshot.info.toString()) || !note.equals(parameterMetadataNote);
+        parameterObjectInfo = snapshot.info;
+        parameterMetadataProfileId = profileId;
+        parameterMetadataContext = context;
+        parameterMetadataComplete = snapshot.complete();
+        parameterMetadataNote = note;
+        if (changed) rebuildParameterControls();
     }
 
     private void rebuildOutputNodeControls() {
@@ -2292,7 +2365,7 @@ public class MainActivity extends Activity {
         } else if (f.kind == WorkflowUtils.FieldChoice.BOOL) {
             value = b.switchView != null && b.switchView.isChecked();
         } else if (f.kind == WorkflowUtils.FieldChoice.COMBO && b.spinnerView != null) {
-            value = f.rawComboValueAt(b.spinnerView.getSelectedItemPosition());
+            value = comboValue(b);
         } else {
             String raw = b.editView == null ? "" : b.editView.getText().toString().trim();
             if (f.kind == WorkflowUtils.FieldChoice.INT) {
@@ -2322,12 +2395,17 @@ public class MainActivity extends Activity {
         return value;
     }
 
+    private Object comboValue(FieldBinding b) {
+        int index = b.spinnerView.getSelectedItemPosition();
+        return index == b.unavailableComboIndex ? b.unavailableComboValue : b.choice.rawComboValueAt(index);
+    }
+
     private Object readFieldValueLenient(FieldBinding b) {
         try { return readFieldValue(b); }
         catch (Exception ignored) {
             if (b.editView != null) return b.editView.getText().toString();
             if (b.spinnerView != null && b.spinnerView.getSelectedItem() != null)
-                return b.choice.rawComboValueAt(b.spinnerView.getSelectedItemPosition());
+                return comboValue(b);
             return b.switchView != null && b.switchView.isChecked();
         }
     }
@@ -3187,6 +3265,8 @@ public class MainActivity extends Activity {
         Switch switchView;
         Spinner spinnerView;
         Object baselineValue;
+        int unavailableComboIndex = -1;
+        Object unavailableComboValue;
         boolean initializing;
         FieldBinding(WorkflowUtils.FieldChoice choice) { this.choice = choice; }
     }

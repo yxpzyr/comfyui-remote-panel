@@ -60,7 +60,7 @@ public class DynamicComboNativeTest {
             MainActivity activity=(MainActivity)inst.startActivitySync(new Intent(app,MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             try{
                 inst.runOnMainSync(()->{try{
-                    set(activity,"parameterObjectInfo",schema);set(activity,"parameterMetadataProfileId",profile.id);set(activity,"advancedExpanded",true);
+                    set(activity,"parameterObjectInfo",schema);set(activity,"parameterMetadataProfileId",profile.id); { java.lang.reflect.Method metadataContext=MainActivity.class.getDeclaredMethod("parameterContext"); metadataContext.setAccessible(true); set(activity,"parameterMetadataContext",metadataContext.invoke(activity)); }set(activity,"advancedExpanded",true);
                     ((Set<String>)field(activity,"expandedParameterNodes")).addAll(Arrays.asList("1901","1902"));
                     Method rebuild=MainActivity.class.getDeclaredMethod("rebuildParameterControls");rebuild.setAccessible(true);rebuild.invoke(activity);
                     int count=0;

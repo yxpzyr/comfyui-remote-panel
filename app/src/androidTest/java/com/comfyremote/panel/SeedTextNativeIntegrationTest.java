@@ -90,7 +90,7 @@ public class SeedTextNativeIntegrationTest {
                 AtomicReference<EditText> seedEditor=new AtomicReference<>();
                 instrumentation().runOnMainSync(() -> {
                     try {
-                        set(activity,"parameterObjectInfo",schema); set(activity,"parameterMetadataProfileId",profile.id);
+                        set(activity,"parameterObjectInfo",schema); set(activity,"parameterMetadataProfileId",profile.id); { java.lang.reflect.Method metadataContext=MainActivity.class.getDeclaredMethod("parameterContext"); metadataContext.setAccessible(true); set(activity,"parameterMetadataContext",metadataContext.invoke(activity)); }
                         set(activity,"advancedExpanded",true);
                         ((Set<String>)field(activity,"expandedParameterNodes")).add("1");
                         invoke(activity,"rebuildParameterControls"); invoke(activity,"applyAdvancedVisibility");
