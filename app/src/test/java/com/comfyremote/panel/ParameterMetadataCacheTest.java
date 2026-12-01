@@ -29,13 +29,13 @@ public class ParameterMetadataCacheTest {
     }
     @Test public void oldDefinitionsRefreshAndTransientFailureRetainsOfflineOptions()throws Exception{
         try(MockWebServer s=new MockWebServer()){s.enqueue(json(schema("kept")));s.start();String base=s.url("/").toString();ParameterMetadataCache.refresh(app(),base,names(),false,()->true);
-            java.io.File file=ParameterMetadataCache.file(app(),base);JSONObject entries=new JSONObject(Files.readString(file.toPath()));entries.getJSONObject("My Node").put("at",1);Files.writeString(file.toPath(),entries.toString());
+            java.io.File file=ParameterMetadataCache.file(app(),base);JSONObject entries=new JSONObject(new String(Files.readAllBytes(file.toPath()), java.nio.charset.StandardCharsets.UTF_8));entries.getJSONObject("My Node").put("at",1);Files.write(file.toPath(),entries.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             assertFalse(ParameterMetadataCache.load(app(),base,names()).fresh());s.enqueue(new MockResponse().setResponseCode(503));s.enqueue(new MockResponse().setResponseCode(503));
             try{ParameterMetadataCache.refresh(app(),base,names(),false,()->true);fail();}catch(Exception expected){}
             assertTrue(ParameterMetadataCache.load(app(),base,names()).info.toString().contains("kept"));s.enqueue(json(schema("updated")));assertTrue(ParameterMetadataCache.refresh(app(),base,names(),false,()->true).info.toString().contains("updated"));}
     }
     @Test public void corruptDiskCacheRebuildsFromServerAndCancellationSendsNoRequests()throws Exception{
-        try(MockWebServer s=new MockWebServer()){s.enqueue(json(schema("repaired")));s.start();String base=s.url("/").toString();Files.writeString(ParameterMetadataCache.file(app(),base).toPath(),"broken JSON");
+        try(MockWebServer s=new MockWebServer()){s.enqueue(json(schema("repaired")));s.start();String base=s.url("/").toString();Files.write(ParameterMetadataCache.file(app(),base).toPath(),"broken JSON".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             assertFalse(ParameterMetadataCache.load(app(),base,names()).complete());ParameterMetadataCache.refresh(app(),base,names(),false,()->false);assertEquals(0,s.getRequestCount());
             assertTrue(ParameterMetadataCache.refresh(app(),base,names(),false,()->true).complete());assertEquals(1,s.getRequestCount());}
     }
@@ -45,7 +45,7 @@ public class ParameterMetadataCacheTest {
     }
     @Test public void unknownClassDoesNotEraseOldDefinitionOrClaimFreshCompletion()throws Exception{
         try(MockWebServer s=new MockWebServer()){s.enqueue(json(schema("keep")));s.enqueue(json(new JSONObject()));s.start();String base=s.url("/").toString();ParameterMetadataCache.refresh(app(),base,names(),false,()->true);
-            java.io.File file=ParameterMetadataCache.file(app(),base);JSONObject entries=new JSONObject(Files.readString(file.toPath()));entries.getJSONObject("My Node").put("at",1);Files.writeString(file.toPath(),entries.toString());
+            assertTrue(ParameterMetadataCache.load(app(),base,names()).fresh());
             ParameterMetadataCache.Snapshot result=ParameterMetadataCache.refresh(app(),base,names(),true,()->true);assertTrue(result.complete());assertFalse(result.fresh());assertTrue(result.info.toString().contains("keep"));}
     }
 }

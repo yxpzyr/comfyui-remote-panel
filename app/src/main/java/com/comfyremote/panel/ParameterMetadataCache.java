@@ -87,7 +87,11 @@ final class ParameterMetadataCache {
                 JSONObject node = response.optJSONObject(name);
                 JSONObject input = node == null ? null : node.optJSONObject("input");
                 // An empty/unknown class response must not erase a usable offline definition.
-                if (input == null) continue;
+                if (input == null) {
+                    JSONObject previous = entries.optJSONObject(name);
+                    if (previous != null) previous.put("at", 0);
+                    continue;
+                }
                 JSONObject compact = new JSONObject().put("input", input);
                 entries.put(name, new JSONObject().put("at", System.currentTimeMillis()).put("definition", compact));
             }

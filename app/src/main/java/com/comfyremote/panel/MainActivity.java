@@ -2154,6 +2154,7 @@ public class MainActivity extends Activity {
                     failure = "暂时无法读取电脑端节点定义，保留现有选项；稍后自动重试。";
                 }
                 final ParameterMetadataCache.Snapshot snapshot = result;
+                final boolean needsRetry = !failure.isEmpty() || !snapshot.fresh();
                 final String note = !failure.isEmpty() ? failure : snapshot.complete() && snapshot.fresh()
                         ? "✓ 已自动补全当前工作流参数选项和数值范围，已缓存供离线使用。"
                         : "已读取 " + snapshot.info.length() + "/" + snapshot.total + " 类节点定义；其余暂用本地识别，稍后自动重试。";
@@ -2166,7 +2167,7 @@ public class MainActivity extends Activity {
                     // Recheck while this panel is visible: transient failures recover, and model
                     // lists added on the PC become visible without another manual detection.
                     parameterRetry = () -> { parameterRetry = null; if (context.equals(parameterContext())) refreshParameterMetadataAsync(false); };
-                    parameterHandler.postDelayed(parameterRetry, snapshot.fresh() ? ParameterMetadataCache.FRESH_MS : 30_000L);
+                    parameterHandler.postDelayed(parameterRetry, needsRetry ? 30_000L : ParameterMetadataCache.FRESH_MS);
                 });
                 });
             });
