@@ -46,15 +46,18 @@ public class WorkflowSwitchNativeTest {
         }catch(Exception e){throw new RuntimeException(e);}});return selected.get();});inst().waitForIdleSync();
     }
     private void tapShortcut(MainActivity activity,String label)throws Exception{
+        NativeUiReady.focused(inst(),activity);
         AtomicReference<Button> target=new AtomicReference<>();
         inst().runOnMainSync(()->{try{
             Button b=button((View)field(activity,"workflowStrip"),label);assertNotNull(b);target.set(b);
             ((ScrollView)field(activity,"mainScroll")).scrollTo(0,0);
             ((HorizontalScrollView)b.getParent().getParent()).scrollTo(b.getLeft(),0);
         }catch(Exception e){throw new RuntimeException(e);}});inst().waitForIdleSync();
+        NativeUiReady.focused(inst(),activity);
         Rect rect=new Rect();inst().runOnMainSync(()->assertTrue(target.get().getGlobalVisibleRect(rect)));
         long now=SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(now,now,MotionEvent.ACTION_DOWN,rect.centerX(),rect.centerY(),0);
         MotionEvent up=MotionEvent.obtain(now,now+70,MotionEvent.ACTION_UP,rect.centerX(),rect.centerY(),0);
+        down.setSource(InputDevice.SOURCE_TOUCHSCREEN);up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
         try{inst().sendPointerSync(down);inst().sendPointerSync(up);}finally{down.recycle();up.recycle();}inst().waitForIdleSync();
     }
     @Test public void realShortcutTouchStillSelectsSavedWorkflowAfterConnectionFailure()throws Exception{
@@ -68,7 +71,7 @@ public class WorkflowSwitchNativeTest {
             try{
                 inst().runOnMainSync(()->{try{java.lang.reflect.Method connect=MainActivity.class.getDeclaredMethod("testConnection");connect.setAccessible(true);connect.invoke(activity);}catch(Exception e){throw new RuntimeException(e);}});
                 AtomicBoolean failed=new AtomicBoolean();await(()->{inst().runOnMainSync(()->{try{failed.set(((TextView)field(activity,"connectionState")).getText().toString().contains("连接失败"));}catch(Exception e){throw new RuntimeException(e);}});return failed.get();});
-                inst().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);inst().waitForIdleSync();assertFalse(activity.isFinishing());int requestsBefore=requests.get();
+                NativeUiReady.dismissConnectionError(inst(),activity);assertFalse(activity.isFinishing());int requestsBefore=requests.get();
                 tapShortcut(activity,b.name);awaitSelected(activity,b.id);
                 assertArrayEquals(before,Files.readAllBytes(file.toPath()));assertEquals(requestsBefore,requests.get());
                 inst().runOnMainSync(()->{try{WorkflowProfile active=(WorkflowProfile)field(activity,"activeProfile");assertTrue(active.isCollection());assertEquals(-1,active.overrides.getInt(WorkflowProfile.overrideKey("1","seed")));}catch(Exception e){throw new RuntimeException(e);}});

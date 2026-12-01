@@ -141,13 +141,23 @@ public class SeedTextNativeIntegrationTest {
                     Thread.sleep(50);
                 }
                 assertNotNull(copy.get());
+                NativeUiReady.focused(instrumentation(),activity);
                 instrumentation().runOnMainSync(() -> {
                     assertEquals("-1",seedEditor.get().getText().toString());
                     copy.get().performClick();
-                    ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                    assertEquals(answer,clipboard.getPrimaryClip().getItemAt(0).getText().toString());
                     copy.get().requestRectangleOnScreen(new Rect(0,0,copy.get().getWidth(),copy.get().getHeight()),true);
                 });
+                AtomicReference<String> clipboardText=new AtomicReference<>();
+                long copyDeadline=SystemClock.elapsedRealtime()+5000;
+                while(!answer.equals(clipboardText.get())&&SystemClock.elapsedRealtime()<copyDeadline){
+                    instrumentation().runOnMainSync(()->{
+                        ClipboardManager clipboard=(ClipboardManager)activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        ClipData clip=clipboard.getPrimaryClip();
+                        if(clip!=null&&clip.getItemCount()>0)clipboardText.set(String.valueOf(clip.getItemAt(0).getText()));
+                    });
+                    if(!answer.equals(clipboardText.get()))Thread.sleep(30);
+                }
+                assertEquals("clipboard contains the complete generated prompt",answer,clipboardText.get());
                 screenshot("text-result.png");
                 assertEquals(0,mediaRequests.get());
                 android.util.Log.i("SeedTextValidation","dice=true auto_seed_two_jobs=true snapshots_match=true text_copy=true media_requests=0");
