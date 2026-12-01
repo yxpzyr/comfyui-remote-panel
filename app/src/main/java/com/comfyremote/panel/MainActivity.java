@@ -2074,7 +2074,7 @@ public class MainActivity extends Activity {
     }
 
     private void onParameterWidgetChanged(FieldBinding b) {
-        if (b == null || b.initializing || activeProfile == null) return;
+        if (b == null || b.initializing || activeProfile == null || !fieldBindings.contains(b)) return;
         b.seedRequest++;
         String key = WorkflowProfile.overrideKey(b.choice.nodeId, b.choice.inputName);
         Object value = readFieldValueLenient(b);
@@ -2403,6 +2403,7 @@ public class MainActivity extends Activity {
     private Object readFieldValueLenient(FieldBinding b) {
         try { return readFieldValue(b); }
         catch (Exception ignored) {
+            if (b.editView == null && b.spinnerView == null && b.switchView == null) return shownParameterValue(b.choice);
             if (b.editView != null) return b.editView.getText().toString();
             if (b.spinnerView != null && b.spinnerView.getSelectedItem() != null)
                 return comboValue(b);

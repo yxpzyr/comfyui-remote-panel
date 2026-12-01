@@ -30,18 +30,21 @@ jobs:
       - name: Round 1 - desktop bridge and JVM regression / stress tests
         run: |
           python3 -m unittest discover -s desktop_bridge/tests -v
+          mkdir -p regression-evidence
           file=app/src/main/java/com/comfyremote/panel/MainActivity.java
           cp "$file" "$RUNNER_TEMP/MainActivity-fixed.java"
           git show 6cea493c787e83c2f8119bba417cd2169e9900e5:"$file" > "$file"
-          gradle testDebugUnitTest --tests com.comfyremote.panel.WorkflowSwitchRecoveryTest > "$RUNNER_TEMP/baseline-switch.log" 2>&1 && baseline_passed=1 || baseline_passed=0
+          gradle testDebugUnitTest --tests com.comfyremote.panel.WorkflowSwitchRecoveryTest > regression-evidence/baseline-switch.log 2>&1 && baseline_passed=1 || baseline_passed=0
           mkdir -p regression-evidence
+          test -f app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.WorkflowSwitchRecoveryTest.xml || { tail -n 120 regression-evidence/baseline-switch.log; exit 1; }
           cp app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.WorkflowSwitchRecoveryTest.xml regression-evidence/baseline-switch.xml
           cp "$RUNNER_TEMP/MainActivity-fixed.java" "$file"
           git diff --exit-code -- "$file"
           test "$baseline_passed" -eq 0
           python3 -c 'import xml.etree.ElementTree as E; r=E.parse("regression-evidence/baseline-switch.xml").getroot(); required=["shortcutSelectsOldCollectionOfflineWithoutRecompilingOrChangingSavedData","slowBackgroundNetworkWorkCannotBlockShortcutSelection","rapidShortcutTapsKeepTheLastSelection"]; assert all(r.find("testcase[@name="+repr(name)+"]/failure") is not None for name in required); assert int(r.get("errors","0"))==0'
           git show c1daeb6d615b5f5cbb7caec991945398222797d7:"$file" > "$file"
-          gradle testDebugUnitTest --tests com.comfyremote.panel.ParameterAutoloadRegressionTest.firstExpansionLoadsOptionsWithoutPressingConnectOrRedetect --tests com.comfyremote.panel.ParameterAutoloadRegressionTest.switchingWithPanelAlreadyOpenLoadsNewWorkflowOptions > "$RUNNER_TEMP/baseline-parameters.log" 2>&1 && parameters_passed=1 || parameters_passed=0
+          gradle testDebugUnitTest --tests com.comfyremote.panel.ParameterAutoloadRegressionTest.firstExpansionLoadsOptionsWithoutPressingConnectOrRedetect --tests com.comfyremote.panel.ParameterAutoloadRegressionTest.switchingWithPanelAlreadyOpenLoadsNewWorkflowOptions > regression-evidence/baseline-parameters.log 2>&1 && parameters_passed=1 || parameters_passed=0
+          test -f app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.ParameterAutoloadRegressionTest.xml || { tail -n 120 regression-evidence/baseline-parameters.log; exit 1; }
           cp app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.ParameterAutoloadRegressionTest.xml regression-evidence/baseline-parameters.xml
           cp "$RUNNER_TEMP/MainActivity-fixed.java" "$file"
           git diff --exit-code -- "$file"

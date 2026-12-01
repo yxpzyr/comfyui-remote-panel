@@ -101,4 +101,27 @@ public class ParameterAutoloadRegressionTest {
                 release.countDown();Thread.sleep(100);Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue(hasCombo(a,"new"));assertFalse(hasCombo(a,"old"));
             }finally{release.countDown();c.pause().stop().destroy();}}
     }
+    @Test public void removedChoiceKeepsOriginalValueAndRequiresExplicitReplacement()throws Exception{
+        try(MockWebServer s=server(info("RemovedA","available"))){install(profile("已删除选项","RemovedA","removed"));
+            ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity a=c.get();open(a);await(()->hasCombo(a,"available"));
+                java.lang.reflect.Method lenient=null,strict=null;
+                for(java.lang.reflect.Method m:MainActivity.class.getDeclaredMethods()){
+                    if(m.getName().equals("readFieldValueLenient")){lenient=m;m.setAccessible(true);}if(m.getName().equals("readFieldValue")){strict=m;m.setAccessible(true);}
+                }
+                for(Object b:(List<?>)field(a,"fieldBindings"))if(((WorkflowUtils.FieldChoice)field(b,"choice")).inputName.equals("engine")){
+                    assertEquals("removed",lenient.invoke(a,b));try{strict.invoke(a,b);fail();}catch(java.lang.reflect.InvocationTargetException expected){assertTrue(expected.getCause().getMessage().contains("不是当前 ComfyUI"));}
+                }
+                ((Set<String>)field(a,"expandedParameterNodes")).add("1");java.lang.reflect.Method rebuild=MainActivity.class.getDeclaredMethod("rebuildParameterControls");rebuild.setAccessible(true);rebuild.invoke(a);
+                for(Object b:(List<?>)field(a,"fieldBindings"))if(((WorkflowUtils.FieldChoice)field(b,"choice")).inputName.equals("engine")){
+                    assertTrue(((Spinner)field(b,"spinnerView")).getSelectedItem().toString().startsWith("removed（"));assertEquals("removed",lenient.invoke(a,b));
+                }
+            }finally{c.pause().stop().destroy();}}
+    }
+    @Test public void sameProfileVariantChangeLoadsItsOwnClassesWithPanelOpen()throws Exception{
+        JSONObject schema=info("VariantA","a");schema.put("VariantB",info("VariantB","b").get("VariantB"));
+        try(MockWebServer s=server(schema)){install(profile("合集参数","VariantA","a"));ActivityController<MainActivity> c=Robolectric.buildActivity(MainActivity.class).setup();try{MainActivity a=c.get();open(a);await(()->hasCombo(a,"a"));
+                WorkflowProfile p=(WorkflowProfile)field(a,"activeProfile");p.activeVariantId="other";p.promptJson=profile("other","VariantB","b").promptJson;
+                java.lang.reflect.Method rebuild=MainActivity.class.getDeclaredMethod("rebuildDynamicControls");rebuild.setAccessible(true);rebuild.invoke(a);await(()->hasCombo(a,"b"));assertFalse(hasCombo(a,"a"));
+            }finally{c.pause().stop().destroy();}}
+    }
 }
