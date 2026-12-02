@@ -15,8 +15,8 @@ android {
         applicationId 'com.comfyremote.panel'
         minSdk 29
         targetSdk 35
-        versionCode 42
-        versionName '3.0beta2'
+        versionCode 43
+        versionName '3.0beta3'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

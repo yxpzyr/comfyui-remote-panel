@@ -17,6 +17,7 @@ public final class JobRecord {
     public static final String QUEUED = "QUEUED";
     public static final String RUNNING = "RUNNING";
     public static final String SYNCING = "SYNCING";
+    public static final String VERIFYING = "VERIFYING";
     public static final String COMPLETED = "COMPLETED";
     public static final String FAILED = "FAILED";
     public static final String CANCELLED = "CANCELLED";
@@ -50,6 +51,10 @@ public final class JobRecord {
     public long updatedAt;
     public int outputCount;
     public int progressPercent;
+    public String progressScope = "";
+    public String progressLabel = "";
+    public double progressValue, progressMax;
+    public long progressUpdatedAt;
     public String currentNode;
     public String outputRefsJson;
     public String selectedOutputNodeIdsJson;
@@ -152,6 +157,9 @@ public final class JobRecord {
             o.put("updated_at", updatedAt);
             o.put("output_count", outputCount);
             o.put("progress_percent", progressPercent);
+            o.put("progress_scope", progressScope); o.put("progress_label", progressLabel);
+            o.put("progress_value", progressValue); o.put("progress_max", progressMax);
+            o.put("progress_updated_at", progressUpdatedAt);
             o.put("current_node", currentNode);
             o.put("output_refs_json", outputRefsJson);
             o.put("selected_output_node_ids_json", selectedOutputNodeIdsJson);
@@ -187,6 +195,11 @@ public final class JobRecord {
         j.outputCount = o.optInt("output_count", 0);
         j.progressPercent = o.optInt("progress_percent", COMPLETED.equals(j.status) ? 100 : 0);
         j.currentNode = o.optString("current_node", "");
+        j.progressScope = o.optString("progress_scope", ""); j.progressLabel = o.optString("progress_label", "");
+        j.progressValue = o.optDouble("progress_value", 0); j.progressMax = o.optDouble("progress_max", 0);
+        j.progressUpdatedAt = o.optLong("progress_updated_at", 0);
+        // Older percentages were synthetic. Keep the task and outputs, discard only that estimate.
+        if (j.progressScope.isEmpty() && !COMPLETED.equals(j.status)) j.progressPercent = 0;
         j.outputRefsJson = o.optString("output_refs_json", "[]");
         j.selectedOutputNodeIdsJson = o.optString("selected_output_node_ids_json", "[]");
         j.outputSelectionSummary = o.optString("output_selection_summary", "");

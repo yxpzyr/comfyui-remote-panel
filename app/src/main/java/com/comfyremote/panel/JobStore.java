@@ -177,7 +177,7 @@ public final class JobStore {
             j.status = JobRecord.SUBMITTING;
             j.submissionPhase = "preparing";
             j.message = "正在提交到 ComfyUI";
-            j.progressPercent = Math.max(j.progressPercent, 2);
+            
         });
     }
 
@@ -202,7 +202,7 @@ public final class JobStore {
             j.status = JobRecord.QUEUED;
             j.message = "已提交到 ComfyUI 队列";
             j.promptSubmittedAt = System.currentTimeMillis();
-            j.progressPercent = Math.max(j.progressPercent, 5);
+            
         });
     }
 
@@ -212,21 +212,63 @@ public final class JobStore {
             if (j.startedAt <= 0) j.startedAt = System.currentTimeMillis();
             j.status = JobRecord.RUNNING;
             if (message != null && !message.isEmpty()) j.message = message;
-            j.progressPercent = Math.max(j.progressPercent, 10);
+            
         });
     }
 
-    public static void updateProgress(Context context, String localId, int percent, String currentNode, String message) {
+    public static void markQueued(Context context, String localId, String message) {
         update(context, localId, j -> {
             if (j.isTerminal()) return;
-            int p = Math.max(0, Math.min(99, percent));
-            j.progressPercent = Math.max(j.progressPercent, p);
-            if (currentNode != null) j.currentNode = currentNode;
-            if (message != null && !message.isEmpty()) j.message = message;
-            if (p >= 10 && !JobRecord.SYNCING.equals(j.status)) {
-                j.status = JobRecord.RUNNING;
-                if (j.startedAt <= 0) j.startedAt = System.currentTimeMillis();
+            j.status = JobRecord.QUEUED; j.currentNode = "";
+            j.progressScope = ""; j.progressLabel = ""; j.progressValue = j.progressMax = 0;
+            j.progressPercent = 0; j.progressUpdatedAt = 0; j.message = message;
+        });
+    }
+
+    public static void markNodeExecuting(Context context, String localId, String node, String message) {
+        update(context, localId, j -> {
+            if (j.isTerminal()) return;
+            if (!safeNode(j.currentNode).equals(safeNode(node))) {
+                j.progressScope = ""; j.progressLabel = "";
+                j.progressValue = j.progressMax = 0; j.progressPercent = 0; j.progressUpdatedAt = 0;
             }
+            j.currentNode = safeNode(node); j.status = JobRecord.RUNNING;
+            if (j.startedAt <= 0) j.startedAt = System.currentTimeMillis();
+            if (message != null) j.message = message;
+        });
+    }
+
+    private static String safeNode(String node) { return node == null ? "" : node; }
+
+    public static void updateNodeProgress(Context context, String localId, double value, double max,
+                                          String node, String label, String message) {
+        if (!Double.isFinite(value) || !Double.isFinite(max) || max <= 0) return;
+        update(context, localId, j -> {
+            if (j.isTerminal()) return;
+            double clamped = Math.max(0, Math.min(value, max));
+            if ("node".equals(j.progressScope) && JobRecord.RUNNING.equals(j.status)
+                    && safeNode(j.currentNode).equals(safeNode(node)) && j.progressValue == clamped && j.progressMax == max
+                    && safeNode(j.progressLabel).equals(label) && (message == null || message.equals(j.message))) return;
+            j.progressValue = clamped; j.progressMax = max;
+            j.progressPercent = (int)Math.round(100 * (j.progressValue / max));
+            j.progressScope = "node"; j.progressLabel = label == null ? "当前节点进度" : label;
+            j.progressUpdatedAt = System.currentTimeMillis(); j.currentNode = safeNode(node);
+            j.status = JobRecord.RUNNING;
+            if (j.startedAt <= 0) j.startedAt = System.currentTimeMillis();
+            if (message != null) j.message = message;
+        });
+    }
+
+    /** Compatibility for older callers; never interpret this as whole-task completion. */
+    public static void updateProgress(Context context, String localId, int percent, String currentNode, String message) {
+        updateNodeProgress(context, localId, percent, 100, currentNode, "当前阶段进度", message);
+    }
+
+    public static void markPhase(Context context, String localId, String node, String message) {
+        markNodeExecuting(context, localId, node, message);
+        update(context, localId, j -> {
+            if (j.isTerminal()) return;
+            j.progressScope = ""; j.progressLabel = ""; j.progressMax = j.progressValue = 0; j.progressPercent = 0;
         });
     }
 
@@ -236,7 +278,7 @@ public final class JobStore {
             j.status = status;
             j.message = message == null ? "" : message;
             if (outputCount >= 0) j.outputCount = outputCount;
-            if (JobRecord.SYNCING.equals(status)) j.progressPercent = Math.max(j.progressPercent, 95);
+
             if (JobRecord.COMPLETED.equals(status)) {
                 j.progressPercent = 100;
                 if (j.completedAt <= 0) j.completedAt = System.currentTimeMillis();

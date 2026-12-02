@@ -186,7 +186,7 @@ public class QueueActivity extends Activity {
     private Map<String, Integer> waitingPositions(List<JobRecord> jobs) {
         List<JobRecord> waiting = new ArrayList<>();
         for (JobRecord j : jobs) {
-            if (JobRecord.LOCAL_QUEUED.equals(j.status) || JobRecord.SUBMITTING.equals(j.status) || JobRecord.QUEUED.equals(j.status)) waiting.add(j);
+            if (JobRecord.LOCAL_QUEUED.equals(j.status) || JobRecord.SUBMITTING.equals(j.status)) waiting.add(j);
         }
         waiting.sort(Comparator.comparingLong(j -> j.submittedAt));
         Map<String, Integer> out = new HashMap<>();
@@ -243,7 +243,7 @@ public class QueueActivity extends Activity {
         }
 
         if (waitingPosition != null) {
-            TextView pos = text("等待队列：第 " + waitingPosition + " 位", 11, true);
+            TextView pos = text("本地提交顺序：第 " + waitingPosition + " 位", 11, true);
             pos.setTextColor(ThemeManager.warning(this));
             pos.setPadding(0, dp(4), 0, 0);
             info.addView(pos);
@@ -271,12 +271,13 @@ public class QueueActivity extends Activity {
 
         ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
-        progress.setProgress(progressFor(job));
+        ProgressDisplay.ViewState display = ProgressDisplay.forJob(job);
+        progress.setIndeterminate(display.indeterminate);
+        progress.setProgress(display.percent);
         LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(18));
         pp.setMargins(0, dp(9), 0, 0);
         card.addView(progress, pp);
-        TextView progressText = text("总体进度 " + progressFor(job) + "%" +
-                (job.currentNode == null || job.currentNode.isEmpty() ? "" : " · 节点 " + job.currentNode), 11, false);
+        TextView progressText = text(display.label, 11, false);
         progressText.setTextColor(ThemeManager.secondary(this));
         card.addView(progressText);
 
@@ -415,17 +416,11 @@ public class QueueActivity extends Activity {
                 .show();
     }
 
-    private int progressFor(JobRecord job) {
-        if (JobRecord.COMPLETED.equals(job.status)) return 100;
-        if (JobRecord.FAILED.equals(job.status) || JobRecord.CANCELLED.equals(job.status)) return Math.max(0, job.progressPercent);
-        if (JobRecord.SYNCING.equals(job.status)) return Math.max(95, job.progressPercent);
-        if (JobRecord.RUNNING.equals(job.status)) return Math.max(10, job.progressPercent);
-        if (JobRecord.QUEUED.equals(job.status)) return Math.max(5, job.progressPercent);
-        if (JobRecord.SUBMITTING.equals(job.status)) return Math.max(2, job.progressPercent);
-        return Math.max(0, job.progressPercent);
-    }
+    private int progressFor(JobRecord job) { return ProgressDisplay.forJob(job).percent; }
 
     private String durationText(JobRecord job) {
+        if (JobRecord.VERIFYING.equals(job.status) && job.startedAt > 0)
+            return "已执行用时：" + formatDuration(job.generationDurationMs()) + " · 状态待确认";
         if (JobRecord.COMPLETED.equals(job.status)) {
             return "总用时：" + formatDuration(job.totalDurationMs()) + " · 生成：" + formatDuration(job.generationDurationMs());
         }
@@ -559,7 +554,8 @@ public class QueueActivity extends Activity {
         if (JobRecord.UPLOADING.equals(status)) return "准备中";
         if (JobRecord.QUEUED.equals(status)) return "等待中";
         if (JobRecord.RUNNING.equals(status)) return "生成中";
-        if (JobRecord.SYNCING.equals(status)) return "同步结果";
+        if (JobRecord.SYNCING.equals(status)) return "确认结果";
+        if (JobRecord.VERIFYING.equals(status)) return "状态待确认";
         if (JobRecord.COMPLETED.equals(status)) return "已完成";
         if (JobRecord.CANCELLED.equals(status)) return "已取消";
         if (JobRecord.FAILED.equals(status)) return "失败";
@@ -567,6 +563,7 @@ public class QueueActivity extends Activity {
     }
 
     private int statusColor(String status) {
+        if (JobRecord.VERIFYING.equals(status)) return ThemeManager.warning(this);
         if (JobRecord.COMPLETED.equals(status)) return ThemeManager.success(this);
         if (JobRecord.FAILED.equals(status)) return ThemeManager.error(this);
         if (JobRecord.CANCELLED.equals(status)) return ThemeManager.muted(this);

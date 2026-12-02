@@ -25,6 +25,7 @@ public final class GenerationManager {
 
     private static final ExecutorService SUBMITTER = Executors.newSingleThreadExecutor();
     private static final ExecutorService MONITOR_POOL = Executors.newCachedThreadPool();
+    private static final java.util.concurrent.ScheduledExecutorService PROGRESS_WRITER = Executors.newSingleThreadScheduledExecutor();
     private static final Set<String> SUBMITTING = ConcurrentHashMap.newKeySet();
     private static final Set<String> CHECKING_SUBMISSIONS = ConcurrentHashMap.newKeySet();
     private static final Map<String,Long> LAST_RECEIPT_CHECK = new ConcurrentHashMap<>();
@@ -33,6 +34,8 @@ public final class GenerationManager {
     private static final java.util.concurrent.atomic.AtomicBoolean RESUMING = new java.util.concurrent.atomic.AtomicBoolean();
     private static final Set<JobListener> LISTENERS = new CopyOnWriteArraySet<>();
     private static final Map<String, ComfyProgressSocket.Handle> SOCKETS = new ConcurrentHashMap<>();
+    private static final Map<String, Long> SOCKET_TOKENS = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong NEXT_SOCKET_TOKEN = new java.util.concurrent.atomic.AtomicLong();
     // V2.3: best-effort execution timestamps for output nodes, used to identify the last generated image.
     private static final Map<String, Map<String, Long>> NODE_EXECUTED_AT = new ConcurrentHashMap<>();
 
@@ -234,28 +237,99 @@ public final class GenerationManager {
 
     private static void startProgressSocket(Context context, String localId, String promptId, String clientId, String server) {
         closeSocket(promptId);
+        final long socketToken = NEXT_SOCKET_TOKEN.incrementAndGet();
+        SOCKET_TOKENS.put(promptId, socketToken);
         LAST_SOCKET_ATTEMPT.put(promptId,android.os.SystemClock.elapsedRealtime());
         try {
             ComfyProgressSocket.Handle handle = ComfyProgressSocket.connect(server, clientId, new ComfyProgressSocket.Listener() {
                 private long lastProgressAt;
-                private boolean directorProgress;
-                private boolean matches(String p) { return p == null || p.isEmpty() || promptId.equals(p); }
+                private final Object eventLock = new Object();
+                private int eventGeneration;
+                private Runnable pendingProgress;
+                private boolean progressScheduled;
+                private String lastProgressNode = "";
+                private double lastValue, lastMax;
+                private void invalidateProgress() {
+                    synchronized (eventLock) { eventGeneration++; pendingProgress = null; lastProgressAt = 0; }
+                }
+                private void measured(double value, double max, String node, String label, String message) {
+                    if (!Double.isFinite(value) || !Double.isFinite(max) || max <= 0) return;
+                    synchronized (eventLock) {
+                        int epoch = eventGeneration;
+                        Runnable write = () -> { synchronized (eventLock) {
+                            if (epoch != eventGeneration || !Long.valueOf(socketToken).equals(SOCKET_TOKENS.get(promptId))) return;
+                            JobStore.updateNodeProgress(context, localId, value, max, node, label, message);
+                            notifyListeners(JobStore.find(context, localId));
+                        }};
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        boolean boundary = !node.equals(lastProgressNode) || value < lastValue || max != lastMax || value >= max;
+                        lastProgressNode = node; lastValue = value; lastMax = max;
+                        if (boundary || lastProgressAt == 0 || now - lastProgressAt >= 250) {
+                            pendingProgress = null; lastProgressAt = now; write.run();
+                        } else {
+                            pendingProgress = write;
+                            if (!progressScheduled) {
+                                progressScheduled = true;
+                                PROGRESS_WRITER.schedule(() -> { synchronized (eventLock) {
+                                    progressScheduled = false;
+                                    Runnable latest = pendingProgress; pendingProgress = null;
+                                    lastProgressAt = android.os.SystemClock.elapsedRealtime();
+                                    if (latest != null) latest.run();
+                                }}, 250, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            }
+                        }
+                    }
+                }
+                private String directorNode = "";
+                private boolean matches(String p) { return promptId.equals(p) && Long.valueOf(socketToken).equals(SOCKET_TOKENS.get(promptId)); }
+                private boolean scopedCustom(String p, String node) {
+                    if (!Long.valueOf(socketToken).equals(SOCKET_TOKENS.get(promptId))) return false;
+                    if (p != null && !p.isEmpty()) return matches(p);
+                    JobRecord current = JobStore.find(context, localId);
+                    // Legacy custom events omit prompt_id. Accept only a node already
+                    // confirmed executing for this task, never a blank-id progress broadcast.
+                    return current != null && !current.isTerminal() && JobRecord.RUNNING.equals(current.status)
+                            && node != null && !node.isEmpty() && node.equals(current.currentNode);
+                }
 
                 @Override public void onProgress(String p, int value, int max, String node) {
-                    if (!matches(p) || max <= 0 || directorProgress) return;
-                    long now = android.os.SystemClock.elapsedRealtime();
-                    if (value < max && lastProgressAt > 0 && now - lastProgressAt < 500) return;
-                    lastProgressAt = now;
-                    int percent = 10 + Math.round((Math.max(0, Math.min(value, max)) * 82f) / max);
-                    JobStore.updateProgress(context, localId, percent, node,
-                            "生成中 · " + Math.max(0, value) + " / " + max);
-                    notifyListeners(JobStore.find(context, localId));
+                    if (!matches(p) || max <= 0 || (!directorNode.isEmpty() && directorNode.equals(node))) return;
+                    measured(value, max, node, "当前节点进度", "正在执行节点 " + node);
                 }
 
                 @Override public void onDirectorProgress(String p, String node, int percent, String message) {
+                    if (!scopedCustom(p, node)) return;
+                    directorNode = node;
+                    measured(percent, 100, node, "导演台节点进度", message);
+                }
+
+                @Override public void onPhase(String p, String node, String message) {
+                    if (!scopedCustom(p, node)) return;
+                    invalidateProgress(); directorNode = "";
+                    JobStore.markPhase(context, localId, node, message);
+                    notifyListeners(JobStore.find(context, localId));
+                }
+
+                @Override public void onProgressState(String p, JSONObject nodes) {
                     if (!matches(p)) return;
-                    directorProgress = true;
-                    JobStore.updateProgress(context, localId, percent, node, message);
+                    JobRecord current = JobStore.find(context, localId);
+                    if (current == null || current.isTerminal()) return;
+                    String chosen = ProgressDisplay.activeNode(nodes, current.currentNode);
+                    if (chosen.isEmpty() || chosen.equals(directorNode)) return;
+                    JSONObject state = nodes.optJSONObject(chosen);
+                    double max = state.optDouble("max", 0), value = state.optDouble("value", 0);
+                    if (max > 0) measured(value, max, chosen, "当前节点进度", "正在执行节点 " + chosen);
+                    else {
+                        invalidateProgress();
+                        JobStore.markPhase(context, localId, chosen, "正在执行节点 " + chosen + "（服务器未提供步数）");
+                        notifyListeners(JobStore.find(context, localId));
+                    }
+                }
+
+                @Override public void onExecutionEnd(String p) {
+                    if (!matches(p)) return;
+                    invalidateProgress();
+                    JobStore.updateStatus(context, localId, JobRecord.SYNCING, "执行已结束，正在向服务器确认结果", -1);
                     notifyListeners(JobStore.find(context, localId));
                 }
 
@@ -264,14 +338,17 @@ public final class GenerationManager {
                     if (node != null && !node.isEmpty()) {
                         NODE_EXECUTED_AT.computeIfAbsent(promptId, x -> new ConcurrentHashMap<>())
                                 .put(node, System.currentTimeMillis());
-                        JobStore.markStarted(context, localId, "正在执行节点 " + node);
+                        if (!node.equals(directorNode)) directorNode = "";
+                        invalidateProgress();
+                        JobStore.markNodeExecuting(context, localId, node, "正在执行节点 " + node);
                         notifyListeners(JobStore.find(context, localId));
                     }
                 }
 
                 @Override public void onExecutionStart(String p) {
                     if (!matches(p)) return;
-                    JobStore.markStarted(context, localId, "ComfyUI 已开始生成");
+                    invalidateProgress();
+                    JobStore.markPhase(context, localId, "", "ComfyUI 已开始生成");
                     notifyListeners(JobStore.find(context, localId));
                 }
             });
@@ -296,7 +373,6 @@ public final class GenerationManager {
 
     private static void monitorLoop(Context context, String server, String localId, String promptId) {
         ComfyApiClient api = new ComfyApiClient(server);
-        int completedWithoutImages = 0;
         int consecutiveNetworkErrors = 0;
         int stableOutputTicks = 0;
 
@@ -319,6 +395,33 @@ public final class GenerationManager {
             ensureProgressSocket(context,current,server);
 
             try {
+                long checkedAt = System.currentTimeMillis();
+                String liveState = api.getExecutionState(promptId);
+                JobRecord latest = JobStore.find(context, localId);
+                if (latest == null || latest.isTerminal()) return;
+                if ((ComfyApiClient.QUEUE_RUNNING.equals(liveState) || ComfyApiClient.QUEUE_PENDING.equals(liveState))
+                        && latest.updatedAt > checkedAt) {
+                    consecutiveNetworkErrors = 0;
+                    continue;
+                }
+                if (ComfyApiClient.QUEUE_RUNNING.equals(liveState)) {
+                    if (!JobRecord.RUNNING.equals(latest.status)) {
+                        JobStore.markStarted(context, localId, "服务器确认任务正在执行；等待当前节点进度");
+                        notifyListeners(JobStore.find(context, localId));
+                    }
+                    consecutiveNetworkErrors = 0;
+                    continue;
+                }
+                if (ComfyApiClient.QUEUE_PENDING.equals(liveState)) {
+                    JobStore.markQueued(context, localId, "服务器确认任务仍在排队");
+                    notifyListeners(JobStore.find(context, localId));
+                    consecutiveNetworkErrors = 0;
+                    continue;
+                }
+                if ("cancelled".equals(liveState)) {
+                    update(context, localId, JobRecord.CANCELLED, "服务器确认任务已取消", -1);
+                    return;
+                }
                 JSONObject history = null;
                 try { history = api.getHistoryStatusForPrompt(promptId); }
                 catch (FileNotFoundException ignored) {}
@@ -365,7 +468,7 @@ public final class GenerationManager {
                             List<ImageRef> fallbackRefs = new ArrayList<>();
                             try {
                                 // Avoid loading hundreds of huge video prompt graphs into Android memory.
-                                if (completedWithoutImages == 0) {
+                                {
                                     for (ImageRef candidate : api.getGalleryHistoryRefs(15, 1000))
                                         if (promptId.equals(candidate.promptId) && (allowedOutputs.isEmpty() || allowedOutputs.contains(candidate.sourceNodeId)))
                                             fallbackRefs.add(candidate);
@@ -379,17 +482,10 @@ public final class GenerationManager {
                             return;
                         }
 
-                        completedWithoutImages++;
-                        update(context, localId, JobRecord.SYNCING,
-                                "ComfyUI 已确认成功，正在同步媒体记录… " + completedWithoutImages + "/20", -1);
-                        if (completedWithoutImages >= 20) {
-                            JobStore.complete(context, localId, new ArrayList<>(),
-                                    "ComfyUI 已执行成功，但 history 没有返回可下载的图片/视频文件；请检查 SaveVideo/VHS_VideoCombine 节点的保存设置");
-                            notifyListeners(JobStore.find(context, localId));
-                            return;
-                        }
-                        consecutiveNetworkErrors = 0;
-                        continue;
+                        JobStore.complete(context, localId, new ArrayList<>(),
+                                "ComfyUI 已确认执行完成，但选定输出未返回可下载的媒体记录；请检查保存节点和输出选择");
+                        notifyListeners(JobStore.find(context, localId));
+                        return;
                     }
 
                     if (!observed.isEmpty()) {
@@ -406,7 +502,7 @@ public final class GenerationManager {
                         if (ComfyApiClient.QUEUE_RUNNING.equals(outputQueueState) ||
                                 ComfyApiClient.QUEUE_PENDING.equals(outputQueueState)) {
                             stableOutputTicks = 0;
-                        } else if (stableOutputTicks >= 4) {
+                        } else if (stableOutputTicks >= 4 && "completed".equals(liveState)) {
                             complete(context, localId, new ArrayList<>(observed.values()));
                             return;
                         }
@@ -415,19 +511,8 @@ public final class GenerationManager {
                     }
                 }
 
-                ComfyProgressSocket.Handle progress = SOCKETS.get(promptId);
-                // A healthy socket already carries per-task progress. /queue embeds
-                // every queued execution graph and must remain a fallback, not a heartbeat.
-                if (progress != null && progress.isOpen()) { consecutiveNetworkErrors = 0; continue; }
-                String queueState = api.getQueueState(promptId);
-                if (ComfyApiClient.QUEUE_RUNNING.equals(queueState)) {
-                    JobStore.markStarted(context, localId, "ComfyUI 正在生成");
-                    notifyListeners(JobStore.find(context, localId));
-                } else if (ComfyApiClient.QUEUE_PENDING.equals(queueState)) {
-                    update(context, localId, JobRecord.QUEUED, "正在 ComfyUI 队列中等待", -1);
-                } else {
-                    update(context, localId, current.status, "已提交，等待服务器状态更新", -1);
-                }
+                update(context, localId, JobRecord.VERIFYING,
+                        "尚未确认服务器最终状态，正在查询；不会按等待时间推算百分比", -1);
                 consecutiveNetworkErrors = 0;
             } catch (Exception e) {
                 consecutiveNetworkErrors++;
@@ -436,18 +521,18 @@ public final class GenerationManager {
                 // Keep the job recoverable; the server's explicit history error alone
                 // can confirm an execution failure.
                 if (consecutiveNetworkErrors >= 10) {
-                    update(context, localId, JobRecord.SYNCING,
+                    update(context, localId, JobRecord.VERIFYING,
                             "暂时无法读取 ComfyUI 状态（已尝试 " + consecutiveNetworkErrors +
                                     " 次）。不代表生成失败，正在恢复连接：" + safeMessage(e), -1);
                 } else {
-                    update(context, localId, current.status,
+                    update(context, localId, JobRecord.VERIFYING,
                             "连接暂时中断，重新检查执行状态（" + consecutiveNetworkErrors + " 次）", -1);
                 }
             }
         }
         // Never declare a long-running video FAILED solely because monitoring timed out.
         // ResumePending can reattach when the app is reopened.
-        update(context, localId, JobRecord.SYNCING,
+        update(context, localId, JobRecord.VERIFYING,
                 "未能确认 ComfyUI 最终状态。任务未被判为失败；重新打开 App 可继续查询", -1);
     }
 
@@ -557,6 +642,7 @@ public final class GenerationManager {
     }
 
     private static void closeSocket(String promptId) {
+        SOCKET_TOKENS.remove(promptId);
         ComfyProgressSocket.Handle h = SOCKETS.remove(promptId);
         if (h != null) try { h.close(); } catch (Exception ignored) {}
     }

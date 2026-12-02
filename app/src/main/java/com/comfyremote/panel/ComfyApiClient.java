@@ -740,11 +740,50 @@ public class ComfyApiClient {
         return details;
     }
 
+    private static final java.util.Map<String, Long> JOB_API_UNAVAILABLE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Recent ComfyUI exposes compact task summaries; avoid transferring queued graphs every tick. */
+    public String getExecutionState(String promptId) throws Exception {
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long until = JOB_API_UNAVAILABLE.get(base);
+        if (until == null || until <= now) {
+            HttpURLConnection con = (HttpURLConnection)new URL(base + "/api/jobs/" + URLEncoder.encode(promptId, "UTF-8")).openConnection();
+            con.setConnectTimeout(8000); con.setReadTimeout(15000);
+            try {
+                int code = con.getResponseCode();
+                if (code == 404 || code == 405) {
+                    if (JOB_API_UNAVAILABLE.size() >= 8) JOB_API_UNAVAILABLE.clear();
+                    JOB_API_UNAVAILABLE.put(base, now + 60_000L);
+                } else {
+                    if (code != 200) throw new java.io.IOException("job HTTP " + code);
+                    String state = "", id = "";
+                    try (InputStream in=con.getInputStream(); JsonReader reader=new JsonReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                        reader.beginObject();
+                        while(reader.hasNext()) {
+                            String name=reader.nextName();
+                            if ((name.equals("status") || name.equals("id")) && reader.peek()==JsonToken.STRING) {
+                                if(name.equals("status")) state=reader.nextString(); else id=reader.nextString();
+                            } else reader.skipValue();
+                        }
+                        reader.endObject();
+                    }
+                    if (!id.isEmpty() && !id.equals(promptId)) throw new java.io.IOException("服务器返回的任务编号不匹配");
+                    if ("in_progress".equals(state)) return QUEUE_RUNNING;
+                    if ("pending".equals(state)) return QUEUE_PENDING;
+                    if ("completed".equals(state) || "failed".equals(state) || "cancelled".equals(state)) return state;
+                    // Some older proxies return an empty generic JSON response for unknown routes.
+                    JOB_API_UNAVAILABLE.put(base, now + 60_000L);
+                }
+            } finally { con.disconnect(); }
+        }
+        return getQueueState(promptId);
+    }
+
     public String getQueueState(String promptId) throws Exception {
         synchronized (QUEUE_CACHE) {
             QueueSnapshot snapshot = QUEUE_CACHE.get(base);
             long now = System.currentTimeMillis();
-            if (snapshot == null || now - snapshot.loadedAt >= 30000 || now < snapshot.loadedAt) {
+            if (snapshot == null || now - snapshot.loadedAt >= 10000 || now < snapshot.loadedAt) {
                 Exception last = null;
                 for (String path : new String[]{"/queue", "/api/queue"}) {
                     HttpURLConnection con = null;

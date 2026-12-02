@@ -18,6 +18,9 @@ public final class ComfyProgressSocket {
         void onExecuting(String promptId, String node);
         void onExecutionStart(String promptId);
         default void onDirectorProgress(String promptId, String node, int percent, String message) {}
+        default void onProgressState(String promptId, JSONObject nodes) {}
+        default void onExecutionEnd(String promptId) {}
+        default void onPhase(String promptId, String node, String message) {}
     }
 
     public interface Handle { void close(); default boolean isOpen() { return false; } default boolean isActive(){return isOpen();} }
@@ -52,20 +55,27 @@ public final class ComfyProgressSocket {
                     String promptId = data.optString("prompt_id", "");
                     if ("progress".equals(type)) {
                         listener.onProgress(promptId, data.optInt("value", 0), data.optInt("max", 0), data.optString("node", ""));
+                    } else if ("progress_state".equals(type)) {
+                        JSONObject states = data.optJSONObject("nodes");
+                        if (states != null) listener.onProgressState(promptId, states);
+                    } else if ("execution_success".equals(type)) {
+                        listener.onExecutionEnd(promptId);
                     } else if ("executing".equals(type)) {
-                        listener.onExecuting(promptId, data.isNull("node") ? "" : data.optString("node", ""));
+                        String node = data.isNull("node") ? "" : data.optString("node", "");
+                        if (node.isEmpty()) listener.onExecutionEnd(promptId);
+                        else listener.onExecuting(promptId, node);
                     } else if ("execution_start".equals(type)) {
                         listener.onExecutionStart(promptId);
                     } else if ("minimax_director_progress".equals(type)) {
                         double max = Math.max(1, data.optDouble("overall_max", 1));
-                        int percent = (int) Math.round(94 * data.optDouble("overall_value", 0) / max);
+                        int percent = (int) Math.round(100 * data.optDouble("overall_value", 0) / max);
                         int total = data.optInt("segment_total", 0), segment = data.optInt("segment", 1);
                         String phase = data.optString("phase_label", data.optString("phase", "生成"));
                         String message = total > 0 ? "分镜 " + segment + "/" + total + " · " + phase : "正在解析导演台时间轴";
-                        listener.onDirectorProgress(promptId, data.optString("node_id"), Math.max(0, Math.min(94, percent)), message);
+                        listener.onDirectorProgress(promptId, data.optString("node_id"), Math.max(0, Math.min(100, percent)), message);
                     } else if ("comfyremote_h3_progress".equals(type)) {
-                        listener.onDirectorProgress(promptId, data.optString("node_id"),
-                                Math.max(94, Math.min(99, data.optInt("percent", 95))), data.optString("message", "合成完整视频"));
+                        // The bridge emits fixed phase markers 95 and 99, not measured completion.
+                        listener.onPhase(promptId, data.optString("node_id"), data.optString("message", "合成完整视频"));
                     }
                 } catch (Exception ignored) {}
             }

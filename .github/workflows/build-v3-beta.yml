@@ -1,4 +1,4 @@
-name: 3.0beta2 optimization and multi-round validation
+name: 3.0beta3 optimization and multi-round validation
 
 on:
   push:
@@ -50,12 +50,25 @@ jobs:
           git diff --exit-code -- "$file"
           test "$parameters_passed" -eq 0
           python3 -c 'import xml.etree.ElementTree as E; r=E.parse("regression-evidence/baseline-parameters.xml").getroot(); required=["firstExpansionLoadsOptionsWithoutPressingConnectOrRedetect","switchingWithPanelAlreadyOpenLoadsNewWorkflowOptions"]; assert all(r.find("testcase[@name="+repr(name)+"]/failure") is not None for name in required); assert int(r.get("errors","0"))==0'
+          for name in GenerationManager QueueActivity; do
+            cp "app/src/main/java/com/comfyremote/panel/$name.java" "$RUNNER_TEMP/$name-fixed.java"
+            git show bdd837a9d655e1124e2f0a13de037e5405feebf0:"app/src/main/java/com/comfyremote/panel/$name.java" > "app/src/main/java/com/comfyremote/panel/$name.java"
+          done
+          gradle testDebugUnitTest --tests com.comfyremote.panel.QueueProgressTruthTest.websocketReportsActualNodeRatioAndResetsForNextNode --tests com.comfyremote.panel.QueueProgressTruthTest.queueCardNeverLabelsNodeProgressAsWholeTaskProgress --tests com.comfyremote.panel.QueueProgressTruthTest.openSocketDoesNotPreventReconciliationOfAlreadyRunningTask > regression-evidence/baseline-queue.log 2>&1 && queue_passed=1 || queue_passed=0
+          test -f app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.QueueProgressTruthTest.xml || { tail -n 120 regression-evidence/baseline-queue.log; exit 1; }
+          cp app/build/test-results/testDebugUnitTest/TEST-com.comfyremote.panel.QueueProgressTruthTest.xml regression-evidence/baseline-queue.xml
+          for name in GenerationManager QueueActivity; do
+            cp "$RUNNER_TEMP/$name-fixed.java" "app/src/main/java/com/comfyremote/panel/$name.java"
+            git diff --exit-code -- "app/src/main/java/com/comfyremote/panel/$name.java"
+          done
+          test "$queue_passed" -eq 0
+          python3 -c 'import xml.etree.ElementTree as E; r=E.parse("regression-evidence/baseline-queue.xml").getroot(); required=["websocketReportsActualNodeRatioAndResetsForNextNode","queueCardNeverLabelsNodeProgressAsWholeTaskProgress","openSocketDoesNotPreventReconciliationOfAlreadyRunningTask"]; assert all(r.find("testcase[@name="+repr(name)+"]/failure") is not None for name in required); assert int(r.get("errors","0"))==0'
           gradle cleanTestDebugUnitTest
           gradle testDebugUnitTest lintDebug --stacktrace
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ComfyRemote-3.0beta2-jvm-reports
+          name: ComfyRemote-3.0beta3-jvm-reports
           path: |
             app/build/reports/
             app/build/test-results/
@@ -100,7 +113,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ComfyRemote-3.0beta2-native-api${{ matrix.api }}
+          name: ComfyRemote-3.0beta3-native-api${{ matrix.api }}
           path: |
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
@@ -125,7 +138,7 @@ jobs:
         run: |
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/comfyui-release.p12"
           test -s "$RUNNER_TEMP/comfyui-release.p12"
-      - name: Build signed 3.0beta2
+      - name: Build signed 3.0beta3
         env:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/comfyui-release.p12
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -134,5 +147,5 @@ jobs:
         run: gradle assembleRelease --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: ComfyRemote-3.0beta2-signed
+          name: ComfyRemote-3.0beta3-signed
           path: app/build/outputs/apk/release/app-release.apk
