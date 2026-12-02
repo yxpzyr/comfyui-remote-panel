@@ -20,4 +20,7 @@ public class QueueStatusApiTest {
     @Test public void jobStatusEnumMapsPendingAndTerminalStates()throws Exception{
         try(MockWebServer s=new MockWebServer()){s.start();ComfyApiClient api=new ComfyApiClient(s.url("/").toString());for(String status:new String[]{"pending","completed","failed","cancelled"}){s.enqueue(new MockResponse().setBody("{\"id\":\"p\",\"status\":\""+status+"\"}"));assertEquals(status,api.getExecutionState("p"));}}
     }
+    @Test public void missingOldJobDoesNotDisableCompactStatusForOtherTasks()throws Exception{
+        try(MockWebServer s=new MockWebServer()){s.enqueue(new MockResponse().setResponseCode(404).setBody("{\"error\":\"Job not found\"}"));s.enqueue(new MockResponse().setBody("{\"id\":\"live\",\"status\":\"in_progress\"}"));s.start();ComfyApiClient api=new ComfyApiClient(s.url("/").toString());assertEquals(ComfyApiClient.QUEUE_UNKNOWN,api.getExecutionState("old"));assertEquals(ComfyApiClient.QUEUE_RUNNING,api.getExecutionState("live"));assertEquals(2,s.getRequestCount());}
+    }
 }

@@ -35,6 +35,7 @@ public class ComfyApiClient {
     public static final String QUEUE_UNKNOWN = "unknown";
 
     private final String base;
+    private long executionStateObservedAt;
     private final String clientId = UUID.randomUUID().toString();
 
     public ComfyApiClient(String baseUrl) {
@@ -744,6 +745,7 @@ public class ComfyApiClient {
 
     /** Recent ComfyUI exposes compact task summaries; avoid transferring queued graphs every tick. */
     public String getExecutionState(String promptId) throws Exception {
+        executionStateObservedAt = System.currentTimeMillis();
         long now = android.os.SystemClock.elapsedRealtime();
         Long until = JOB_API_UNAVAILABLE.get(base);
         if (until == null || until <= now) {
@@ -752,6 +754,14 @@ public class ComfyApiClient {
             try {
                 int code = con.getResponseCode();
                 if (code == 404 || code == 405) {
+                    if (code == 404) {
+                        try (InputStream error = con.getErrorStream()) {
+                            ByteArrayOutputStream small = new ByteArrayOutputStream();
+                            byte[] chunk = new byte[1024]; int n;
+                            while (error != null && small.size() < 4096 && (n=error.read(chunk,0,Math.min(chunk.length,4096-small.size()))) > 0) small.write(chunk,0,n);
+                            if (small.toString("UTF-8").contains("Job not found")) return QUEUE_UNKNOWN;
+                        }
+                    }
                     if (JOB_API_UNAVAILABLE.size() >= 8) JOB_API_UNAVAILABLE.clear();
                     JOB_API_UNAVAILABLE.put(base, now + 60_000L);
                 } else {
@@ -779,6 +789,8 @@ public class ComfyApiClient {
         return getQueueState(promptId);
     }
 
+    public long getExecutionStateObservedAt() { return executionStateObservedAt; }
+
     public String getQueueState(String promptId) throws Exception {
         synchronized (QUEUE_CACHE) {
             QueueSnapshot snapshot = QUEUE_CACHE.get(base);
@@ -792,7 +804,7 @@ public class ComfyApiClient {
                         con.setConnectTimeout(8000); con.setReadTimeout(15000);
                         if (con.getResponseCode() == 404) continue;
                         if (con.getResponseCode() != 200) throw new Exception("queue HTTP " + con.getResponseCode());
-                        try (InputStream in = con.getInputStream()) { snapshot = new QueueSnapshot(readQueueStates(in)); }
+                        try (InputStream in = con.getInputStream()) { snapshot = new QueueSnapshot(readQueueStates(in), now); }
                         if (QUEUE_CACHE.size() >= 4) QUEUE_CACHE.clear();
                         QUEUE_CACHE.put(base, snapshot); break;
                     } catch (Exception e) { last = e; }
@@ -803,6 +815,7 @@ public class ComfyApiClient {
                     throw new Exception("无法读取队列状态");
                 }
             }
+            executionStateObservedAt = snapshot.observedAt;
             return snapshot.states.getOrDefault(promptId, QUEUE_UNKNOWN);
         }
     }
@@ -810,8 +823,9 @@ public class ComfyApiClient {
     private static final java.util.Map<String, QueueSnapshot> QUEUE_CACHE = new java.util.HashMap<>();
     private static final class QueueSnapshot {
         final long loadedAt = System.currentTimeMillis();
+        final long observedAt;
         final java.util.Map<String, String> states;
-        QueueSnapshot(java.util.Map<String, String> states) { this.states = states; }
+        QueueSnapshot(java.util.Map<String, String> states, long observedAt) { this.states = states; this.observedAt = observedAt; }
     }
 
     static java.util.Map<String, String> readQueueStates(InputStream in) throws Exception {

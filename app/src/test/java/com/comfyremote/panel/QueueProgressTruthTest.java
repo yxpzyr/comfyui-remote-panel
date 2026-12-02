@@ -66,6 +66,7 @@ public class QueueProgressTruthTest {
         }finally{close(j);}}}
     @Test public void throttlingFlushesTheLastUpdateAndDoesNotReviveEndedExecution()throws Exception{
         AtomicReference<WebSocket> ws=new AtomicReference<>();try(MockWebServer s=new MockWebServer()){s.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener(){public void onOpen(WebSocket socket,Response r){ws.set(socket);}}));s.start();JobRecord j=job("trailing",s.url("/").toString());start(j);try{await(()->ws.get()!=null);
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.SECONDS);
             for(int v=1;v<=8;v++)ws.get().send(msg("progress",j.promptId,"1",v,10));await(()->JobStore.find(app(),j.localId).progressPercent==80);
             ws.get().send(msg("progress",j.promptId,"1",9,10));ws.get().send(new JSONObject().put("type","execution_success").put("data",new JSONObject().put("prompt_id",j.promptId)).toString());await(()->JobRecord.SYNCING.equals(JobStore.find(app(),j.localId).status));Thread.sleep(400);assertEquals(JobRecord.SYNCING,JobStore.find(app(),j.localId).status);
         }finally{close(j);}}}
@@ -76,5 +77,30 @@ public class QueueProgressTruthTest {
         JobRecord old=job("legacy","8188");JSONObject raw=old.toJson().put("status",JobRecord.RUNNING).put("progress_percent",92);raw.remove("progress_scope");raw.remove("progress_max");JobRecord migrated=JobRecord.fromJson(raw);assertTrue(ProgressDisplay.forJob(migrated).indeterminate);
         JobStore.updateStatus(app(),old.localId,JobRecord.SYNCING,"sync",-1);assertEquals(0,JobStore.find(app(),old.localId).progressPercent);
         JobStore.updateStatus(app(),old.localId,JobRecord.VERIFYING,"connection lost",-1);assertTrue(ProgressDisplay.forJob(JobStore.find(app(),old.localId)).indeterminate);
+    }
+    @Test public void reconnectNodeWithoutPromptIdRequiresVerifiedRunningTask()throws Exception{
+        for(String state:new String[]{"in_progress","pending"}){
+            AtomicReference<WebSocket> ws=new AtomicReference<>();AtomicInteger checked=new AtomicInteger();String prompt="reconnect-node-"+state;
+            try(MockWebServer s=new MockWebServer()){s.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest r){
+                if(r.getPath().startsWith("/ws"))return new MockResponse().withWebSocketUpgrade(new WebSocketListener(){public void onOpen(WebSocket socket,Response response){ws.set(socket);}});
+                checked.incrementAndGet();return json("{\"id\":\""+prompt+"\",\"status\":\""+state+"\"}");
+            }});s.start();JobRecord j=job(prompt,s.url("/").toString());start(j);try{await(()->ws.get()!=null);ws.get().send(msg("executing","","reconnected-node",0,0));await(()->checked.get()>0);
+                if(state.equals("in_progress")){await(()->"reconnected-node".equals(JobStore.find(app(),j.localId).currentNode));assertEquals(JobRecord.RUNNING,JobStore.find(app(),j.localId).status);}
+                else{Thread.sleep(100);assertEquals(JobRecord.QUEUED,JobStore.find(app(),j.localId).status);assertEquals("",JobStore.find(app(),j.localId).currentNode);}
+            }finally{close(j);}}
+        }
+    }
+    @Test public void directorScopeEndsAtNextNodeAndFixedBridgeMarkersDoNotInventPercentages()throws Exception{
+        AtomicReference<WebSocket> ws=new AtomicReference<>();try(MockWebServer s=new MockWebServer()){s.enqueue(new MockResponse().withWebSocketUpgrade(new WebSocketListener(){public void onOpen(WebSocket socket,Response r){ws.set(socket);}}));s.start();JobRecord j=job("director",s.url("/").toString());start(j);try{await(()->ws.get()!=null);
+            ws.get().send(msg("executing",j.promptId,"director",0,0));await(()->"director".equals(JobStore.find(app(),j.localId).currentNode));
+            ws.get().send(new JSONObject().put("type","minimax_director_progress").put("data",new JSONObject().put("node_id","director").put("overall_value",0.325).put("overall_max",1).put("segment_total",2)).toString());await(()->JobStore.find(app(),j.localId).progressValue==0.325);assertEquals(0.325,JobStore.find(app(),j.localId).progressValue,0);
+            ws.get().send(msg("executing",j.promptId,"merge",0,0));ws.get().send(new JSONObject().put("type","comfyremote_h3_progress").put("data",new JSONObject().put("node_id","merge").put("percent",95).put("message","正在合成视频")).toString());await(()->"正在合成视频".equals(JobStore.find(app(),j.localId).message));assertTrue(ProgressDisplay.forJob(JobStore.find(app(),j.localId)).indeterminate);
+            ws.get().send(msg("progress",j.promptId,"next-sampler",1,10));await(()->JobStore.find(app(),j.localId).progressPercent==10);assertEquals("next-sampler",JobStore.find(app(),j.localId).currentNode);
+        }finally{close(j);}}}
+    @Test public void foregroundQueueVisitDoesNotWaitForTheNextBackgroundPoll()throws Exception{
+        try(MockWebServer s=new MockWebServer()){s.setDispatcher(new Dispatcher(){public MockResponse dispatch(RecordedRequest r){if(r.getPath().startsWith("/api/jobs/"))return json("{\"id\":\"wake\",\"status\":\"in_progress\"}");if(r.getPath().startsWith("/history/"))return json("{}");return new MockResponse().setResponseCode(404);}});s.start();JobRecord j=job("wake",s.url("/").toString());GenerationManager.monitorPrompt(app(),j.server,j.localId,j.promptId);
+            try{Thread.sleep(80);Method refresh=GenerationManager.class.getDeclaredMethod("refreshActiveStatus",android.content.Context.class);refresh.invoke(null,app());long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);while(!JobRecord.RUNNING.equals(JobStore.find(app(),j.localId).status)&&System.nanoTime()<deadline)Thread.sleep(15);assertEquals(JobRecord.RUNNING,JobStore.find(app(),j.localId).status);}
+            finally{JobStore.updateStatus(app(),j.localId,JobRecord.CANCELLED,"test cleanup",-1);close(j);}
+        }
     }
 }

@@ -18,6 +18,9 @@ public final class ComfyProgressSocket {
         void onExecuting(String promptId, String node);
         void onExecutionStart(String promptId);
         default void onDirectorProgress(String promptId, String node, int percent, String message) {}
+        default void onDirectorValues(String promptId, String node, double value, double max, String message) {
+            onDirectorProgress(promptId, node, (int)Math.round(100 * value / Math.max(1, max)), message);
+        }
         default void onProgressState(String promptId, JSONObject nodes) {}
         default void onExecutionEnd(String promptId) {}
         default void onPhase(String promptId, String node, String message) {}
@@ -68,11 +71,10 @@ public final class ComfyProgressSocket {
                         listener.onExecutionStart(promptId);
                     } else if ("minimax_director_progress".equals(type)) {
                         double max = Math.max(1, data.optDouble("overall_max", 1));
-                        int percent = (int) Math.round(100 * data.optDouble("overall_value", 0) / max);
                         int total = data.optInt("segment_total", 0), segment = data.optInt("segment", 1);
                         String phase = data.optString("phase_label", data.optString("phase", "生成"));
                         String message = total > 0 ? "分镜 " + segment + "/" + total + " · " + phase : "正在解析导演台时间轴";
-                        listener.onDirectorProgress(promptId, data.optString("node_id"), Math.max(0, Math.min(100, percent)), message);
+                        listener.onDirectorValues(promptId, data.optString("node_id"), data.optDouble("overall_value", 0), max, message);
                     } else if ("comfyremote_h3_progress".equals(type)) {
                         // The bridge emits fixed phase markers 95 and 99, not measured completion.
                         listener.onPhase(promptId, data.optString("node_id"), data.optString("message", "合成完整视频"));

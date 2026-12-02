@@ -80,6 +80,7 @@ public class QueueActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         visible = true;
+        GenerationManager.refreshActiveStatus(this);
         displayedVersion = "";
         handler.removeCallbacks(refresher);
         handler.post(refresher);

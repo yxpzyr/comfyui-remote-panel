@@ -31,6 +31,8 @@ public final class GenerationManager {
     private static final Map<String,Long> LAST_RECEIPT_CHECK = new ConcurrentHashMap<>();
     private static final Map<String,Long> LAST_SOCKET_ATTEMPT = new ConcurrentHashMap<>();
     private static final Set<String> MONITORING = ConcurrentHashMap.newKeySet();
+    private static final Map<String, MonitorSignal> MONITOR_SIGNALS = new ConcurrentHashMap<>();
+    private static final class MonitorSignal { boolean urgent; }
     private static final java.util.concurrent.atomic.AtomicBoolean RESUMING = new java.util.concurrent.atomic.AtomicBoolean();
     private static final Set<JobListener> LISTENERS = new CopyOnWriteArraySet<>();
     private static final Map<String, ComfyProgressSocket.Handle> SOCKETS = new ConcurrentHashMap<>();
@@ -303,6 +305,12 @@ public final class GenerationManager {
                     measured(percent, 100, node, "导演台节点进度", message);
                 }
 
+                @Override public void onDirectorValues(String p, String node, double value, double max, String message) {
+                    if (!scopedCustom(p, node)) return;
+                    directorNode = node;
+                    measured(value, max, node, "导演台节点进度", message);
+                }
+
                 @Override public void onPhase(String p, String node, String message) {
                     if (!scopedCustom(p, node)) return;
                     invalidateProgress(); directorNode = "";
@@ -334,6 +342,24 @@ public final class GenerationManager {
                 }
 
                 @Override public void onExecuting(String p, String node) {
+                    if ((p == null || p.isEmpty()) && node != null && !node.isEmpty()) {
+                        // Core ComfyUI sends the reconnect node without a prompt_id. Verify
+                        // this task is really running before assigning that node to it.
+                        final int request;
+                        synchronized (eventLock) { request = eventGeneration; }
+                        MONITOR_POOL.execute(() -> {
+                            try {
+                                if (!ComfyApiClient.QUEUE_RUNNING.equals(new ComfyApiClient(server).getExecutionState(promptId))) return;
+                                synchronized (eventLock) {
+                                    if (request != eventGeneration || !Long.valueOf(socketToken).equals(SOCKET_TOKENS.get(promptId))) return;
+                                    invalidateProgress();
+                                    JobStore.markNodeExecuting(context, localId, node, "重新连接，服务器确认正在执行节点 " + node);
+                                    notifyListeners(JobStore.find(context, localId));
+                                }
+                            } catch (Exception ignored) { /* The monitor keeps reconciling. */ }
+                        });
+                        return;
+                    }
                     if (!matches(p)) return;
                     if (node != null && !node.isEmpty()) {
                         NODE_EXECUTED_AT.computeIfAbsent(promptId, x -> new ConcurrentHashMap<>())
@@ -356,14 +382,28 @@ public final class GenerationManager {
         } catch (Exception ignored) {}
     }
 
+    /** A foreground visit should not wait out a background reconnect backoff. */
+    public static void refreshActiveStatus(Context context) {
+        Context app = context.getApplicationContext();
+        MONITOR_POOL.execute(() -> {
+            for (JobRecord job : JobStore.list(app)) {
+                if (job.isTerminal() || safe(job.promptId).isEmpty()) continue;
+                MonitorSignal signal = MONITOR_SIGNALS.computeIfAbsent(job.promptId, key -> new MonitorSignal());
+                synchronized (signal) { signal.urgent = true; signal.notifyAll(); }
+            }
+        });
+    }
+
     public static void monitorPrompt(Context context, String server, String localId, String promptId) {
         if (promptId == null || promptId.isEmpty()) return;
         if (!MONITORING.add(promptId)) return;
+        MONITOR_SIGNALS.computeIfAbsent(promptId, key -> new MonitorSignal());
         Context app = context.getApplicationContext();
         MONITOR_POOL.submit(() -> {
             try { monitorLoop(app, server, localId, promptId); }
             finally {
                 MONITORING.remove(promptId);
+                MONITOR_SIGNALS.remove(promptId);
                 NODE_EXECUTED_AT.remove(promptId);
                 JobRecord j = JobStore.find(app, localId);
                 if (j == null || j.isTerminal()) {closeSocket(promptId);LAST_SOCKET_ATTEMPT.remove(promptId);}
@@ -388,7 +428,11 @@ public final class GenerationManager {
         }
 
         for (int tick = 0; tick < 1800; tick++) {
-            try { Thread.sleep(Math.min(60000L, 5000L * (1L << Math.min(4, consecutiveNetworkErrors)))); }
+            MonitorSignal signal = MONITOR_SIGNALS.computeIfAbsent(promptId, key -> new MonitorSignal());
+            try { synchronized (signal) {
+                if (!signal.urgent) signal.wait(Math.min(60000L, 5000L * (1L << Math.min(4, consecutiveNetworkErrors))));
+                signal.urgent = false;
+            }}
             catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
             JobRecord current = JobStore.find(context, localId);
             if (current == null || current.isTerminal()) return;
@@ -397,26 +441,19 @@ public final class GenerationManager {
             try {
                 long checkedAt = System.currentTimeMillis();
                 String liveState = api.getExecutionState(promptId);
+                checkedAt = Math.min(checkedAt, api.getExecutionStateObservedAt());
                 JobRecord latest = JobStore.find(context, localId);
                 if (latest == null || latest.isTerminal()) return;
-                if ((ComfyApiClient.QUEUE_RUNNING.equals(liveState) || ComfyApiClient.QUEUE_PENDING.equals(liveState))
-                        && latest.updatedAt > checkedAt) {
-                    consecutiveNetworkErrors = 0;
-                    continue;
-                }
-                if (ComfyApiClient.QUEUE_RUNNING.equals(liveState)) {
+                boolean applyState = latest.updatedAt <= checkedAt;
+                if (applyState && ComfyApiClient.QUEUE_RUNNING.equals(liveState)) {
                     if (!JobRecord.RUNNING.equals(latest.status)) {
                         JobStore.markStarted(context, localId, "服务器确认任务正在执行；等待当前节点进度");
                         notifyListeners(JobStore.find(context, localId));
                     }
-                    consecutiveNetworkErrors = 0;
-                    continue;
                 }
-                if (ComfyApiClient.QUEUE_PENDING.equals(liveState)) {
+                if (applyState && ComfyApiClient.QUEUE_PENDING.equals(liveState)) {
                     JobStore.markQueued(context, localId, "服务器确认任务仍在排队");
                     notifyListeners(JobStore.find(context, localId));
-                    consecutiveNetworkErrors = 0;
-                    continue;
                 }
                 if ("cancelled".equals(liveState)) {
                     update(context, localId, JobRecord.CANCELLED, "服务器确认任务已取消", -1);
@@ -498,19 +535,25 @@ public final class GenerationManager {
                         // expose status.completed. Never finish while the prompt is still queued/running;
                         // after it disappears from the queue and outputs stay unchanged for ~20 seconds,
                         // accept the observed list as complete.
-                        String outputQueueState = api.getQueueState(promptId);
+                        String outputQueueState = liveState;
                         if (ComfyApiClient.QUEUE_RUNNING.equals(outputQueueState) ||
                                 ComfyApiClient.QUEUE_PENDING.equals(outputQueueState)) {
                             stableOutputTicks = 0;
-                        } else if (stableOutputTicks >= 4 && "completed".equals(liveState)) {
+                        } else if ("completed".equals(liveState)) {
                             complete(context, localId, new ArrayList<>(observed.values()));
                             return;
+                        } else {
+                            update(context, localId, JobRecord.VERIFYING, "已收到输出，正在确认任务最终状态", -1);
                         }
                         consecutiveNetworkErrors = 0;
                         continue;
                     }
                 }
 
+                if (ComfyApiClient.QUEUE_RUNNING.equals(liveState) || ComfyApiClient.QUEUE_PENDING.equals(liveState)) {
+                    consecutiveNetworkErrors = 0;
+                    continue;
+                }
                 update(context, localId, JobRecord.VERIFYING,
                         "尚未确认服务器最终状态，正在查询；不会按等待时间推算百分比", -1);
                 consecutiveNetworkErrors = 0;
