@@ -27,7 +27,7 @@ final class ProgressDisplay {
         double percent=Math.max(0,Math.min(100,100*(job.progressValue/job.progressMax)));
         String label=(JobRecord.VERIFYING.equals(job.status)?"末次收到的节点进度":""+(job.progressLabel.isEmpty()?"当前节点进度":job.progressLabel))
                 +" "+fraction(job.progressValue)+" / "+fraction(job.progressMax)+" · "+number(percent)+"%"+node;
-        if(percent>=100)label+="（节点完成，等待后续执行）";
+        if(percent>=100)label+="（等待服务器后续状态）";
         return new ViewState(label,(int)Math.round(percent),false);
     }
     private static String number(double value) {

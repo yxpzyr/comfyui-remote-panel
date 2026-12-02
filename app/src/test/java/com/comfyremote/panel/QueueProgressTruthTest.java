@@ -32,7 +32,9 @@ public class QueueProgressTruthTest {
             try{await(()->ws.get()!=null);ws.get().send(msg("progress",j.promptId,"samplerA",6,20));await(()->JobStore.find(app(),j.localId).progressPercent==30);
                 assertEquals("node",JobStore.find(app(),j.localId).progressScope);assertEquals(6,JobStore.find(app(),j.localId).progressValue,0);
                 ws.get().send(msg("progress",j.promptId,"samplerA",20,20));await(()->JobStore.find(app(),j.localId).progressPercent==100);assertEquals(JobRecord.RUNNING,JobStore.find(app(),j.localId).status);
-                ws.get().send(msg("executing",j.promptId,"samplerB",0,0));ws.get().send(msg("progress",j.promptId,"samplerB",1,20));await(()->JobStore.find(app(),j.localId).progressPercent==5);
+                assertFalse(ProgressDisplay.forJob(JobStore.find(app(),j.localId)).label.contains("节点完成"));
+                ws.get().send(msg("progress",j.promptId,"samplerA",1,20));await(()->JobStore.find(app(),j.localId).progressPercent==5);
+                ws.get().send(msg("executing",j.promptId,"samplerB",0,0));ws.get().send(msg("progress",j.promptId,"samplerB",1,20));await(()->JobStore.find(app(),j.localId).progressPercent==5&&"samplerB".equals(JobStore.find(app(),j.localId).currentNode));
                 assertEquals("samplerB",JobStore.find(app(),j.localId).currentNode);
             }finally{close(j);}}
     }
