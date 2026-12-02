@@ -501,19 +501,6 @@ public final class GenerationManager {
                     if (api.isHistoryCompleted(history, promptId)) {
                         // Do not finish on the first image. V2.3 waits for ComfyUI to mark the
                         // whole prompt complete, then the newest observed output becomes final.
-                        if (observed.isEmpty()) {
-                            List<ImageRef> fallbackRefs = new ArrayList<>();
-                            try {
-                                // Avoid loading hundreds of huge video prompt graphs into Android memory.
-                                {
-                                    for (ImageRef candidate : api.getGalleryHistoryRefs(15, 1000))
-                                        if (promptId.equals(candidate.promptId) && (allowedOutputs.isEmpty() || allowedOutputs.contains(candidate.sourceNodeId)))
-                                            fallbackRefs.add(candidate);
-                                }
-                            } catch (Exception ignored) {}
-                            nextOrder = mergeObserved(promptId, observed, fallbackRefs, nextOrder);
-                        }
-
                         if (!observed.isEmpty()) {
                             complete(context, localId, new ArrayList<>(observed.values()));
                             return;
@@ -531,10 +518,8 @@ public final class GenerationManager {
                                     "已产生 " + observed.size() + " 张输出，等待任务最终完成");
                             notifyListeners(JobStore.find(context, localId));
                         }
-                        // Compatibility fallback: some custom ComfyUI history implementations do not
-                        // expose status.completed. Never finish while the prompt is still queued/running;
-                        // after it disappears from the queue and outputs stay unchanged for ~20 seconds,
-                        // accept the observed list as complete.
+                        // A compact completed state is also authoritative for older history
+                        // adapters without status.completed. Mere queue absence is not completion.
                         String outputQueueState = liveState;
                         if (ComfyApiClient.QUEUE_RUNNING.equals(outputQueueState) ||
                                 ComfyApiClient.QUEUE_PENDING.equals(outputQueueState)) {

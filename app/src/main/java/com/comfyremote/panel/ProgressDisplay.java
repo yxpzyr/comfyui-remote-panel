@@ -26,12 +26,15 @@ final class ProgressDisplay {
         if (!measured) return new ViewState((JobRecord.VERIFYING.equals(job.status)?"状态待确认，等待服务器更新":"正在执行，服务器尚未提供当前节点步数")+node,0,true);
         double percent=Math.max(0,Math.min(100,100*(job.progressValue/job.progressMax)));
         String label=(JobRecord.VERIFYING.equals(job.status)?"末次收到的节点进度":""+(job.progressLabel.isEmpty()?"当前节点进度":job.progressLabel))
-                +" "+number(job.progressValue)+" / "+number(job.progressMax)+" · "+number(percent)+"%"+node;
+                +" "+fraction(job.progressValue)+" / "+fraction(job.progressMax)+" · "+number(percent)+"%"+node;
         if(percent>=100)label+="（节点完成，等待后续执行）";
         return new ViewState(label,(int)Math.round(percent),false);
     }
     private static String number(double value) {
         return value==Math.rint(value)?String.format(Locale.ROOT,"%.0f",value):String.format(Locale.ROOT,"%.1f",value);
+    }
+    private static String fraction(double value) {
+        return java.math.BigDecimal.valueOf(value).setScale(3, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
     }
     static String activeNode(JSONObject nodes, String current) {
         if (nodes==null) return "";

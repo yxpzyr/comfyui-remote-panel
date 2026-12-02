@@ -200,6 +200,8 @@ public final class JobRecord {
         j.progressUpdatedAt = o.optLong("progress_updated_at", 0);
         // Older percentages were synthetic. Keep the task and outputs, discard only that estimate.
         if (j.progressScope.isEmpty() && !COMPLETED.equals(j.status)) j.progressPercent = 0;
+        if (!o.has("progress_scope") && SYNCING.equals(j.status)
+                && !j.message.contains("已确认成功") && !j.message.contains("已执行成功")) j.status = VERIFYING;
         j.outputRefsJson = o.optString("output_refs_json", "[]");
         j.selectedOutputNodeIdsJson = o.optString("selected_output_node_ids_json", "[]");
         j.outputSelectionSummary = o.optString("output_selection_summary", "");

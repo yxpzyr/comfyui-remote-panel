@@ -77,6 +77,9 @@ public class QueueProgressTruthTest {
         JobRecord old=job("legacy","8188");JSONObject raw=old.toJson().put("status",JobRecord.RUNNING).put("progress_percent",92);raw.remove("progress_scope");raw.remove("progress_max");JobRecord migrated=JobRecord.fromJson(raw);assertTrue(ProgressDisplay.forJob(migrated).indeterminate);
         JobStore.updateStatus(app(),old.localId,JobRecord.SYNCING,"sync",-1);assertEquals(0,JobStore.find(app(),old.localId).progressPercent);
         JobStore.updateStatus(app(),old.localId,JobRecord.VERIFYING,"connection lost",-1);assertTrue(ProgressDisplay.forJob(JobStore.find(app(),old.localId)).indeterminate);
+        raw.put("status",JobRecord.SYNCING).put("message","暂时无法读取 ComfyUI 状态");
+        assertEquals(JobRecord.VERIFYING,JobRecord.fromJson(raw).status);
+        JobRecord pending=job("pending-start-time","8188");JobStore.markQueued(app(),pending.localId,"still pending");assertEquals(0,JobStore.find(app(),pending.localId).startedAt);
     }
     @Test public void reconnectNodeWithoutPromptIdRequiresVerifiedRunningTask()throws Exception{
         for(String state:new String[]{"in_progress","pending"}){
